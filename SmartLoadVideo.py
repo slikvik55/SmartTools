@@ -154,6 +154,28 @@ def target_size(
     return snap_up(width, multiple), snap_up(height, multiple)
 
 
+def rotate_hw_batch(tensor: torch.Tensor, degrees: int) -> torch.Tensor:
+    """Clockwise rotation of IMAGE (N,H,W,C) or MASK (N,H,W) on the H/W axes."""
+    d = int(degrees) % 360
+    if d == 0:
+        return tensor
+    if d == 90:
+        k = 3
+    elif d == 180:
+        k = 2
+    elif d == 270:
+        k = 1
+    else:
+        raise ValueError(
+            f"SmartLoadVideo: rotation must be 0, 90, 180, or 270; got {degrees}."
+        )
+    if tensor.ndim not in (3, 4):
+        raise ValueError(
+            "SmartLoadVideo: rotate_hw_batch expects (N,H,W) or (N,H,W,C)."
+        )
+    return torch.rot90(tensor, k, dims=(1, 2)).contiguous()
+
+
 def effective_start_seconds(
     start_time: float,
     slice_index: int,
@@ -644,6 +666,13 @@ class SmartLoadVideo:
                         "tooltip": "Snap width and height up to this multiple. 1 leaves pixels unchanged. Format presets set this to the model grid (8/16/32).",
                     },
                 ),
+                "rotation": (
+                    [0, 90, 180, 270],
+                    {
+                        "default": 0,
+                        "tooltip": "Clockwise rotation of loaded frames.",
+                    },
+                ),
                 "format": (
                     list(LOAD_FORMATS.keys()),
                     {
@@ -722,6 +751,7 @@ class SmartLoadVideo:
         custom_width: int = 0,
         custom_height: int = 0,
         multiple: int = 1,
+        rotation: int = 0,
         format: str = "None",
         cap_seconds: float = 0.0,
         frame_load_cap: int = 0,
@@ -797,6 +827,9 @@ class SmartLoadVideo:
                 images = images[:keep]
                 mask = mask[:keep]
 
+        images = rotate_hw_batch(images, rotation)
+        mask = rotate_hw_batch(mask, rotation)
+
         duration_s = images.shape[0] / fps
         audio = _extract_audio(ffmpeg_path, path, seek, duration_s)
         return (images, mask, audio, float(fps), int(images.shape[0]))
@@ -810,6 +843,7 @@ class SmartLoadVideo:
         custom_width=0,
         custom_height=0,
         multiple=1,
+        rotation=0,
         format="None",
         cap_seconds=0.0,
         frame_load_cap=0,
@@ -828,6 +862,7 @@ class SmartLoadVideo:
             int(custom_width),
             int(custom_height),
             int(multiple),
+            int(rotation),
             str(format),
             float(cap_seconds),
             int(frame_load_cap),

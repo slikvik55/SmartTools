@@ -160,6 +160,60 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(spec["frames"], [17, 5])
         self.assertEqual(slv.get_load_format("None"), {})
 
+    def test_rotate_hw_batch_clockwise(self):
+        # One RGB frame, 2x3, unique pixels:
+        # a b c
+        # d e f
+        frame = torch.tensor(
+            [
+                [[1.0, 0, 0], [2.0, 0, 0], [3.0, 0, 0]],
+                [[4.0, 0, 0], [5.0, 0, 0], [6.0, 0, 0]],
+            ],
+            dtype=torch.float32,
+        ).unsqueeze(0)
+        mask = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=torch.float32).unsqueeze(0)
+
+        identity = slv.rotate_hw_batch(frame, 0)
+        self.assertTrue(torch.equal(identity, frame))
+        self.assertEqual(tuple(identity.shape), (1, 2, 3, 3))
+
+        rotated90 = slv.rotate_hw_batch(frame, 90)
+        # d a
+        # e b
+        # f c
+        self.assertEqual(tuple(rotated90.shape), (1, 3, 2, 3))
+        self.assertEqual(rotated90[0, 0, 0, 0].item(), 4.0)
+        self.assertEqual(rotated90[0, 0, 1, 0].item(), 1.0)
+        self.assertEqual(rotated90[0, 1, 0, 0].item(), 5.0)
+        self.assertEqual(rotated90[0, 1, 1, 0].item(), 2.0)
+        self.assertEqual(rotated90[0, 2, 0, 0].item(), 6.0)
+        self.assertEqual(rotated90[0, 2, 1, 0].item(), 3.0)
+
+        rotated180 = slv.rotate_hw_batch(frame, 180)
+        self.assertEqual(tuple(rotated180.shape), (1, 2, 3, 3))
+        self.assertEqual(rotated180[0, 0, 0, 0].item(), 6.0)
+        self.assertEqual(rotated180[0, 1, 2, 0].item(), 1.0)
+
+        rotated270 = slv.rotate_hw_batch(frame, 270)
+        self.assertEqual(tuple(rotated270.shape), (1, 3, 2, 3))
+        # c f
+        # b e
+        # a d
+        self.assertEqual(rotated270[0, 0, 0, 0].item(), 3.0)
+        self.assertEqual(rotated270[0, 0, 1, 0].item(), 6.0)
+        self.assertEqual(rotated270[0, 2, 0, 0].item(), 1.0)
+        self.assertEqual(rotated270[0, 2, 1, 0].item(), 4.0)
+
+        mask90 = slv.rotate_hw_batch(mask, 90)
+        self.assertEqual(tuple(mask90.shape), (1, 3, 2))
+        self.assertEqual(mask90[0, 0, 0].item(), 4.0)
+        self.assertEqual(mask90[0, 0, 1].item(), 1.0)
+        self.assertEqual(mask90[0, 2, 0].item(), 6.0)
+        self.assertEqual(mask90[0, 2, 1].item(), 3.0)
+
+        with self.assertRaisesRegex(ValueError, "0, 90, 180, or 270"):
+            slv.rotate_hw_batch(frame, 45)
+
 
 class NodeContractTests(unittest.TestCase):
     def test_registration_and_widgets(self):
@@ -173,6 +227,7 @@ class NodeContractTests(unittest.TestCase):
             "custom_width",
             "custom_height",
             "multiple",
+            "rotation",
             "format",
             "cap_seconds",
             "frame_load_cap",
@@ -182,6 +237,8 @@ class NodeContractTests(unittest.TestCase):
             self.assertIn(name, required)
         self.assertEqual(required["video_path"][1]["default"], "")
         self.assertEqual(required["multiple"][1]["default"], 1)
+        self.assertEqual(required["rotation"][0], [0, 90, 180, 270])
+        self.assertEqual(required["rotation"][1]["default"], 0)
         self.assertEqual(required["format"][1]["default"], "None")
         self.assertIn("H3", required["format"][0])
         self.assertEqual(required["format"][1]["formats"]["H3"]["frames"], [17, 5])

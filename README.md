@@ -111,7 +111,7 @@ Self-contained FFmpeg video encoder with the same manual-save workflow as **Smar
 | `inc_audio` | Default **ON**. When ON and `audio` is connected, audio is muxed into the single saved file. When OFF (or no audio), exactly one silent video is produced. Never writes both silent and muxed copies. |
 | `frame_rate`, `loop_count`, `pingpong` | Encoding timing controls. |
 | `filename_prefix` | Relative `subfolder/name`, plain prefix, or absolute folder path. |
-| `format` | Bundled FFmpeg preset name. |
+| `format` | Bundled FFmpeg preset name. Default **h264-mp4**. |
 | `crf`, `pix_fmt`, `bitrate`, `megabit`, `profile` | Quality / codec options applied when the selected preset uses them. |
 | `save_metadata` | Embed workflow/prompt metadata into the container when the preset supports it. No first-frame PNG sidecar is written. |
 | `audio` | Optional ComfyUI `AUDIO` dict (`waveform`, `sample_rate`). |
@@ -142,6 +142,7 @@ Self-contained FFmpeg video loader. It does **not** depend on VideoHelperSuite. 
 | `force_rate` | `0` keeps the source fps. The widget shows the source rate (`59.93↩`) when at `0`. Disable (slashed circle) returns to `0`; reset writes the source fps as an explicit value. |
 | `custom_width` / `custom_height` | `0` keeps or derives that edge from the other. Both set crops to the new aspect, then scales. Format presets add reset sizes (H3: 1344×768). |
 | `multiple` | After the target size is chosen, both edges snap **up** to this multiple. Default `1` is a no-op. Selecting a format other than **None** sets this to the preset grid (H3 → 32). You can override it afterward. |
+| `rotation` | Clockwise last-step turn of the loaded **IMAGE** and **mask** (`0`, `90`, `180`, `270`). `90` / `270` swap H×W after custom size. The in-node preview uses the same angle. |
 | `format` | VHS-style model preset (`None`, AnimateDiff, Mochi, LTXV, Hunyuan, Cosmos, Wan, H3). Only updates reset/step targets until you click reset. **H3:** reset 24 fps and 1344×768, `multiple` 32. Requested caps snap **up** to `5 + 17n` (48 → 56); leftover loaded frames still truncate down. |
 | `cap_seconds` | `0` leaves `frame_load_cap` alone. Otherwise live-sets `frame_load_cap` from loaded fps × seconds (`force_rate` if set, else source fps), then snaps **up** to the format frame rule (H3: `2s` at 24 fps → 56). |
 | `frame_load_cap` | `0` loads all remaining frames from the effective start. The widget shows the source (or format-legal) frame count when at `0`. Disable returns to `0`; reset writes that count. Overwritten while `cap_seconds` is `> 0`. |

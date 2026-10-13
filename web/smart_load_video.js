@@ -422,6 +422,7 @@ app.registerExtension({
             const widthWidget = replaceNumberWidget(this, getWidget("custom_width"), true);
             const heightWidget = replaceNumberWidget(this, getWidget("custom_height"), true);
             const multipleWidget = getWidget("multiple");
+            const rotationWidget = getWidget("rotation");
             const formatWidget = getWidget("format");
             const capSecondsWidget = getWidget("cap_seconds");
             const capWidget = replaceNumberWidget(this, getWidget("frame_load_cap"), true);
@@ -600,6 +601,7 @@ app.registerExtension({
 
             const previewRoot = document.createElement("div");
             previewRoot.style.width = "100%";
+            previewRoot.style.height = "100%";
             const videoEl = document.createElement("video");
             videoEl.controls = true;
             videoEl.loop = false;
@@ -615,6 +617,70 @@ app.registerExtension({
             imgEl.style.display = "none";
             previewRoot.appendChild(videoEl);
             previewRoot.appendChild(imgEl);
+
+            function rotationDegrees() {
+                const deg = Number(rotationWidget?.value);
+                return deg === 90 || deg === 180 || deg === 270 ? deg : 0;
+            }
+
+            function previewMediaSize() {
+                if (videoEl.style.display !== "none" && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+                    return { w: videoEl.videoWidth, h: videoEl.videoHeight };
+                }
+                if (imgEl.style.display !== "none" && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+                    return { w: imgEl.naturalWidth, h: imgEl.naturalHeight };
+                }
+                return null;
+            }
+
+            function resetMediaLayout(el) {
+                el.style.position = "";
+                el.style.left = "";
+                el.style.top = "";
+                el.style.width = "100%";
+                el.style.height = "";
+                el.style.transform = "";
+                el.style.transformOrigin = "";
+            }
+
+            function applySwappedLayout(el, deg, natW, natH) {
+                const srcAspect = natW / natH;
+                el.style.position = "absolute";
+                el.style.left = "50%";
+                el.style.top = "50%";
+                el.style.width = `${srcAspect * 100}%`;
+                el.style.height = `${(1 / srcAspect) * 100}%`;
+                el.style.transformOrigin = "center center";
+                el.style.transform = `translate(-50%, -50%) rotate(${deg}deg)`;
+            }
+
+            function applyPreviewRotation() {
+                const deg = rotationDegrees();
+                const swap = deg === 90 || deg === 270;
+                const size = previewMediaSize();
+                previewRoot.style.position = swap ? "relative" : "";
+                previewRoot.style.overflow = swap ? "hidden" : "";
+                const visible =
+                    videoEl.style.display !== "none"
+                        ? videoEl
+                        : imgEl.style.display !== "none"
+                          ? imgEl
+                          : null;
+                for (const el of [videoEl, imgEl]) {
+                    if (el !== visible || !swap) {
+                        resetMediaLayout(el);
+                        if (el === visible && deg === 180) {
+                            el.style.transform = "rotate(180deg)";
+                        }
+                    } else if (size) {
+                        applySwappedLayout(el, deg, size.w, size.h);
+                    }
+                }
+                if (size) {
+                    previewWidget.aspectRatio = swap ? size.h / size.w : size.w / size.h;
+                    fitHeight();
+                }
+            }
 
             let fittingHeight = false;
             function fitHeight() {
@@ -693,10 +759,7 @@ app.registerExtension({
             }
 
             videoEl.addEventListener("loadedmetadata", () => {
-                if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-                    previewWidget.aspectRatio = videoEl.videoWidth / videoEl.videoHeight;
-                    fitHeight();
-                }
+                applyPreviewRotation();
                 applyPreviewWindow();
             });
             videoEl.addEventListener("timeupdate", clampPreviewTime);
@@ -711,10 +774,7 @@ app.registerExtension({
                 videoEl.play().catch(() => {});
             });
             imgEl.addEventListener("load", () => {
-                if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
-                    previewWidget.aspectRatio = imgEl.naturalWidth / imgEl.naturalHeight;
-                    fitHeight();
-                }
+                applyPreviewRotation();
             });
 
             this.updatePreview = function () {
@@ -726,6 +786,7 @@ app.registerExtension({
                     videoEl.style.display = "none";
                     imgEl.style.display = "none";
                     previewWidget.aspectRatio = 0;
+                    applyPreviewRotation();
                     self.video_query = null;
                     applyFormat();
                     fitHeight();
@@ -745,6 +806,7 @@ app.registerExtension({
                     videoEl.style.display = "block";
                     videoEl.src = url;
                 }
+                applyPreviewRotation();
                 self.refreshVideoQuery?.();
             };
 
@@ -814,6 +876,14 @@ app.registerExtension({
                     return result;
                 };
             }
+            if (rotationWidget) {
+                const original = rotationWidget.callback;
+                rotationWidget.callback = function (value) {
+                    const result = original?.apply(this, arguments);
+                    applyPreviewRotation();
+                    return result;
+                };
+            }
 
             const prevWidgetChanged = this.onWidgetChanged;
             this.onWidgetChanged = function (name, value, oldValue, widget) {
@@ -827,6 +897,8 @@ app.registerExtension({
                     app.graph?.setDirtyCanvas?.(true, true);
                 } else if (name === "start_time" || name === "slice_index") {
                     applyPreviewWindow();
+                } else if (name === "rotation") {
+                    applyPreviewRotation();
                 }
                 return result;
             };

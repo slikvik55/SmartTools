@@ -268,6 +268,7 @@ class NodeTests(unittest.TestCase):
         self.assertFalse(required["autosave"][1]["default"])
         self.assertTrue(required["inc_audio"][1]["default"])
         self.assertIn("h264-mp4", required["format"][0])
+        self.assertEqual(required["format"][1]["default"], "h264-mp4")
         optional = ssv.SmartSaveVideo.INPUT_TYPES()["optional"]
         self.assertIn("original", optional)
         self.assertEqual(optional["original"][0], "IMAGE")

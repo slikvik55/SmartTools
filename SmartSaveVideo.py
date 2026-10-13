@@ -576,7 +576,7 @@ class SmartSaveVideo:
                 "format": (
                     formats,
                     {
-                        "default": formats[0],
+                        "default": "h264-mp4" if "h264-mp4" in formats else formats[0],
                         "format_widgets": _format_widget_map(),
                         "tooltip": "Bundled FFmpeg preset. Format-specific options appear below.",
                     },
