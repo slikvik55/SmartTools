@@ -17,17 +17,17 @@ app.registerExtension({
             if (apiModel && apiUrl && apiKey) {
                 let modelRevision = 0;
                 const automatic = "(Auto)";
-                const modelList = this.addWidget("combo", "API model list", automatic, value => {
+                const modelList = isH3 ? apiModel : this.addWidget("combo", "API model list", automatic, value => {
                     apiModel.value = value === automatic ? "" : value;
                     apiModel.callback?.(apiModel.value);
                     app.graph?.setDirtyCanvas(true, true);
                 }, { values: [automatic], serialize: false });
                 this.syncApiModelList = () => {
                     const selected = apiModel.value || automatic;
-                    if (!modelList.options.values.includes(selected)) {
-                        modelList.options.values = [...modelList.options.values, selected];
+                    if (!modelList.options.values?.includes(selected)) {
+                        modelList.options.values = [...(modelList.options.values || []), selected];
                     }
-                    modelList.value = selected;
+                    if (modelList.value !== selected) modelList.value = selected;
                 };
                 const modelChanged = apiModel.callback;
                 apiModel.callback = (...args) => {

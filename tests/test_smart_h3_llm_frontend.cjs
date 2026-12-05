@@ -33,7 +33,9 @@ async function main() {
     class Node {
         constructor() {
             this.widgets = [...names.filter(name => name !== "prompt"), "find_replace", "prompt"]
-                .map(name => ({ name, value: "", options: {} }));
+                .map(name => name === "api_model"
+                    ? { name, value: "(Auto)", options: { values: ["(Auto)"] } }
+                    : { name, value: "", options: {} });
             this.onNodeCreated();
         }
         addWidget(type, name, value, callback, options) {
@@ -80,9 +82,11 @@ async function main() {
     widget("api_url").value = "http://localhost:8888/v1";
     widget("api_key").value = "env:TEST_KEY";
     await widget("Fetch API models").callback();
-    const modelList = widget("API model list");
+    assert.equal(widget("API model list"), undefined);
+    const modelList = widget("api_model");
     assert.deepEqual(Array.from(modelList.options.values), ["(Auto)", ...models]);
-    modelList.callback("second-model");
+    modelList.value = "second-model";
+    modelList.callback(modelList.value);
     assert.equal(widget("api_model").value, "second-model");
     assert.equal(modelList.value, "second-model");
     node.onConfigure({ widgets_values: names.map(name => widget(name).value) });
@@ -95,9 +99,10 @@ async function main() {
     models = [];
     await node.fetchApiModels();
     assert.equal(modelList.value, "second-model");
-    modelList.callback("(Auto)");
-    assert.equal(widget("api_model").value, "");
-    assert.equal(modelList.options.serialize, false);
+    modelList.value = "(Auto)";
+    modelList.callback(modelList.value);
+    assert.equal(widget("api_model").value, "(Auto)");
+    assert.notEqual(modelList.options.serialize, false);
     assert.equal(widget("Fetch API models").options.serialize, false);
     class SmartNode {
         constructor() {

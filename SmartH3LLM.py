@@ -42,6 +42,7 @@ _STYLES = (
     "Auto",
     "Cinematic",
     "Live-action",
+    "Mobile phone",
     "2D-animated",
     "3D CG",
     "Claymation",
@@ -251,6 +252,11 @@ def _controls_text(
     audio_duration: float | None,
 ) -> str:
     style = "derive from references and user intent" if visual_style == "Auto" else visual_style
+    if visual_style == "Mobile phone":
+        style = ("Casual footage shot on a handheld mobile phone in available light. "
+                 "Let the framing drift slightly between small hand corrections, with a little "
+                 "motion blur on quick movements and brief autofocus or exposure adjustments "
+                 "when the subject distance or lighting changes")
     shots = "Auto (choose the minimum useful number)" if int(shot_count) == 0 else str(int(shot_count))
     audio_relation = ""
     if audio_duration is not None:
@@ -679,7 +685,7 @@ class SmartH3LLM:
                 ),
                 "backend": (["Local model", "API"], {"default": "Local model"}),
                 "api_url": ("STRING", {"default": "http://localhost:8888/v1", "tooltip": "OpenAI-compatible server base URL. Use the URL shown by Unsloth."}),
-                "api_model": ("STRING", {"default": "", "tooltip": "Server model ID. Fetch API models to choose from the list, or type an ID. Blank discovers the model when exactly one is available."}),
+                "api_model": (["(Auto)"], {"default": "(Auto)", "tooltip": "Fetch API models to populate this list. Auto selects the server's only available model."}),
                 "api_key": ("STRING", {"default": "", "tooltip": "Bearer key, or env:VARIABLE to read a key from the server environment."}),
                 "prompt_folder": ("STRING", {"default": "", "tooltip": "Folder containing optional Markdown prompt files."}),
                 "prompt_file": (["None"], {"default": "None", "tooltip": "Selected Markdown is appended to the system prompts."}),
@@ -799,7 +805,7 @@ class SmartH3LLM:
         }
 
     @classmethod
-    def VALIDATE_INPUTS(cls, prompt_file):
+    def VALIDATE_INPUTS(cls, prompt_file, api_model="(Auto)"):
         # Choices are populated per node by the folder discovery route. The selected
         # path is strictly checked and read at execution, including API submissions.
         return True
@@ -977,7 +983,7 @@ class SmartH3LLM:
         cache_key = None
         _throw_if_interrupted()
         if backend == "API":
-            root, remote_model = h3_api.resolve_model(api_url, api_key, api_model)
+            root, remote_model = h3_api.resolve_model(api_url, api_key, "" if api_model == "(Auto)" else api_model)
             def generate(**kwargs):
                 _throw_if_interrupted()
                 result = h3_api.generate(root, remote_model, api_key, **kwargs)
