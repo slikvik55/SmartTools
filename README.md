@@ -272,29 +272,34 @@ Requires the included **web** extension (`web/smart_lora.js`); restart ComfyUI a
 **Display name:** Smart LLM  
 **Category:** `slikvik/LLM`
 
-Runs **local Hugging Face vision-language** instruction checkpoints from a **model folder** (full snapshot: `config.json`, tokenizer / processor files, and `*.safetensors` or a sharded `model.safetensors.index.json`). Inference uses **Transformers** (`AutoModelForImageTextToText` + `AutoProcessor`); there is no GGUF or llama.cpp dependency.
+Runs either an **OpenAI-compatible API** (including Unsloth) or **local Hugging Face vision-language** instruction checkpoints from a **model folder** (full snapshot: `config.json`, tokenizer / processor files, and `*.safetensors` or a sharded `model.safetensors.index.json`). Local inference uses **Transformers** (`AutoModelForImageTextToText` + `AutoProcessor`); local mode has no GGUF or llama.cpp dependency. API mode uses the server's model, including GGUF checkpoints served by Unsloth.
 
 Works with any checkpoint those Auto classes load — for example **Qwen3-VL** (including fine-tunes such as Huihui abliterated builds) when `AutoProcessor` succeeds, and **Gemma 4** (with a Gemma-specific processor fallback if AutoProcessor fails). There is no separate “model family” toggle.
 
 | Input | Notes |
 |--------|--------|
+| `backend` | **Local model** uses the local checkpoint; **API** uses the URL, model ID, and key below. Attention/device controls apply to local models. |
+| `api_url` / `api_key` | OpenAI-compatible server base URL (default `http://localhost:8888/v1`) and Bearer key. Use `env:VARIABLE` to read the key from the ComfyUI server environment. |
+| `api_model` | Click **Fetch API models**, then choose from **API model list**, or type an ID. **(Auto)** clears the ID and requires exactly one model to be available. |
+| `prompt_folder` / `prompt_file` | Folder containing UTF-8 `.md` files and the file to append to your system prompt. **Refresh Markdown files** reloads the list; editing the selected file invalidates the node cache. **None** omits extra guidance. |
 | `model_folder` | Absolute or `~` path to the directory you downloaded (e.g. with `huggingface-cli download ... --local-dir ...`). Must contain `config.json` and safetensors weights. |
 | `system_prompt` | Optional multiline system message. |
-| `prompt` | Multiline user prompt. |
-| `max_tokens` | Cap on **new** tokens decoded after the prompt (same idea as `max_new_tokens` in Transformers). Increase if output looks truncated. |
+| `prompt` | Multiline user prompt at the bottom of the node, below all controls and buttons, to allow resizing. |
+| `find_replace` | Final-output replacements, one `{starting words},{replacement text}` per line. All literal, case-sensitive matches are replaced in line order. `{text},{}` deletes text. Malformed lines fail before inference. |
+| `max_tokens` | Maximum new output tokens, default **512**. **0** removes the node-imposed limit; EOS, model context capacity and server limits still apply. |
 | `attn_implementation` | Transformers attention: **`sdpa`** (default), **`eager`**, or **`flash_attention_2`** (requires `flash-attn` + CUDA; falls back to SDPA with a warning if unavailable). |
 | `device_placement` | **`cuda`** (default) frees Comfy-cached models and forces the complete HF model onto GPU, avoiding unpredictable CPU offload. **`auto`** lets Accelerate split/offload the model when VRAM is insufficient, which can make token generation dramatically slower. |
 | `enable_thinking` | Enables reasoning in chat templates that support it. Default **OFF** for direct responses; reasoning can consume the full token budget before the final answer. |
-| `unload_model` | **ON** — after generation, drop the model and processor from memory and call CUDA cache cleanup so later nodes get more VRAM. **OFF** — keep the model loaded for the next run (same `model_folder` path). |
-| `video_fps` | Frame rate of the optional `video` batch (default **30**). Match VideoHelperSuite `force_rate` / loaded fps so temporal grounding is correct. Ignored when `video` is disconnected. |
-| `max_video_frames` | Cap on frames taken from `video` (even subsampling). Default **32**. **0** = use all frames, but batches larger than **64** are auto-capped (avoids multi‑minute hangs / VRAM blowups). Prefer VHS `frame_load_cap` for long clips. Ignored when `video` is disconnected. |
+| `unload_model` | Unload after generation, including cleanup after failure. Local mode releases its cached model. API mode uses Unsloth's status and unload endpoints to target the actual resident checkpoint and verify it is gone. Other API servers require this setting **OFF**. |
 | `image` | Optional. First batch frame as RGB PIL inside the HF processor. |
 | `image_2` | Optional. Second batch frame, after `image`, passed as PIL to the processor. |
-| `video` | Optional. Video as an **`IMAGE` frame batch** `(B, H, W, C)` — same type as [VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) Load Video **IMAGE** output. All frames are sent as native HF video (not as still images). |
+| `video` | Optional. Video as an **`IMAGE` frame batch** `(B, H, W, C)` — same type as [VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) Load Video **IMAGE** output. All frames are preserved in input order, with no node frame cap or resampling; the old `video_fps` and `max_video_frames` controls have been removed. IMAGE batches carry no FPS metadata. Local mode passes the frame list to the model processor; API mode sends consecutive PNG image parts. |
+
+The optional `audio` input accepts a standard ComfyUI `AUDIO` dictionary, mixed to mono and resampled to 16 kHz. The model and API server must support each connected modality. API model discovery and unloading share the same implementation as Smart H3 LLM. Older saved Smart LLM nodes retain their system/user prompts and other settings when loaded; obsolete video-sampling controls are discarded.
 
 **Sage Attention vs Smart LLM:** ComfyUI’s **Sage Attention** (the `sageattention` package and flags such as `--use-sage-attention`) plugs into **diffusion** sampling (`comfy` attention). **Smart LLM does not use Sage**; the VL model runs inside Hugging Face and only supports the backends above—not `sageattention`.
 
-**VRAM:** Full VL checkpoints are large; use a size and dtype your GPU can hold, or explore quantization in Transformers separately. Video adds frame tokens — prefer VHS `frame_load_cap` and/or `max_video_frames` if generation OOMs. CUDA uses `device_map="auto"` (requires **`accelerate`**). With **Unload OFF**, the same `model_folder` + `attn_implementation` pair reuses one in-memory model (no reload each run). Changing **`model_folder`** drops any cached weights for other folders first. Changing **attention backend** replaces the previous cached copy for that folder so VRAM does not stack. (If you use several Smart LLM nodes with different folders in one workflow, the cache holds one folder at a time—whichever loads last—so the other path may reload on its next run.)
+**VRAM:** Full VL checkpoints are large; use a size and dtype your GPU can hold, or explore quantization in Transformers separately. Video adds frame tokens — limit the batch upstream (for example with VHS `frame_load_cap`) if generation OOMs. CUDA uses `device_map="auto"` (requires **`accelerate`**). With **Unload OFF**, the same `model_folder` + `attn_implementation` pair reuses one in-memory model (no reload each run). Changing **`model_folder`** drops any cached weights for other folders first. Changing **attention backend** replaces the previous cached copy for that folder so VRAM does not stack. (If you use several Smart LLM nodes with different folders in one workflow, the cache holds one folder at a time—whichever loads last—so the other path may reload on its next run.)
 
 **Transformers version:** See [`requirements.txt`](requirements.txt). Gemma 4 needs **`transformers` 5.5.0 or newer**; Qwen3-VL needs a Transformers build that registers its processor/model classes.
 
@@ -304,26 +309,35 @@ Works with any checkpoint those Auto classes load — for example **Qwen3-VL** (
 
 **Category:** `slikvik/LLM`
 
-Uses the same local Hugging Face model cache as Smart LLM to analyze references and produce a duration-aware prompt that follows the bundled [MiniMax H3 prompt-writing guides](h3_references/). It runs a factual media-analysis pass, generates the H3 prompt deterministically, validates its structure and timing, and makes up to two text-only repair attempts if needed.
+Uses either the same local Hugging Face model cache as Smart LLM or an OpenAI-compatible API to analyze references and produce a duration-aware prompt that follows the bundled [MiniMax H3 prompt-writing guides](h3_references/). It runs a factual media-analysis pass, generates the H3 prompt deterministically, validates its structure and timing, and makes up to two text-only repair attempts if needed.
 
 | Input | Notes |
 |--------|-------|
+| `backend` | **Local model** uses `model_folder`; **API** uses an OpenAI-compatible Chat Completions server, including Unsloth Desktop/Studio. Local attention and device controls apply only to Local model. |
+| `api_url` | Server base URL, e.g. `http://localhost:8888/v1`; use the URL shown by your server. |
+| `api_model` | Click **Fetch API models** to query `/v1/models`, then choose an ID from **API model list**. The selection fills this field; you can also type an ID. **(Auto)** clears the field and discovers the model only when exactly one is available. The list is fetched only on click; failures preserve your current selection. |
+| `api_key` | Bearer key, or `env:UNSLOTH_API_KEY` to read it from the ComfyUI server environment without saving the key in the workflow. |
+| `unload_model` | After all analysis, generation, and repair passes, unload the local model or call Unsloth's `POST /api/inference/unload` for the selected API model using the same Bearer key. API unloading requires Unsloth model-control permission; it is not part of the OpenAI standard. The node reads `/api/inference/status` to map the public model ID to its resident checkpoint, then verifies that checkpoint is absent after unloading. This avoids Unsloth reporting success when a public repository ID does not match a locally loaded GGUF path. Ambiguous variants, unavailable status, and models that remain resident produce errors; no active server generations are forcibly cancelled. |
+| `prompt_folder` / `prompt_file` | Enter a local folder to populate the selector with its `.md` files (case insensitive, no subfolders). Choose **None** to omit extra guidance. The selected UTF-8 file is appended to the built-in system prompt in every pass, and edits invalidate the node cache. Use **Refresh Markdown files** after adding/removing files. |
 | `skill` | **base** for T2VA/I2VA/FL2VA/L2VA, or **ref2VA** for full-reference six-section output. |
 | `base_workflow` | Explicit base workflow. Ignored by ref2VA. |
 | `ref_image_1_role`…`ref_image_4_role` | ref2VA only: assign each image independently as Auto, subject/reference, first frame, intermediate keyframe, last frame, or storyboard/composition. A disconnected image's role is ignored. |
 | `ref_video_role` | ref2VA only: infer from the prompt, use the video for `reference generation`, treat it as a `video editing` source, or perform `video continuation`. |
-| `prompt` | Creative intent and desired use of references. The base workflow does not need to be repeated here. |
+| `prompt` | Creative intent and desired use of references. Located at the bottom of the node, below its buttons, so the multiline box can grow when resizing. The base workflow does not need to be repeated here. |
+| `find_replace` | Optional final-output edits, one `{starting words},{replacement text}` rule per line. Braces are delimiters and are not part of the matched/replacement text. Rules replace all literal, case-sensitive matches in line order, after H3 validation and before returning `h3_prompt`; `analysis` is unchanged. Empty replacement `{}` deletes matches. Blank lines are ignored; malformed rules report their line number before inference. |
 | `verbatim_dialogue` | Optional dialogue/lyrics to preserve exactly inside H3 `<d>` blocks. |
 | `video_duration` | Exact target duration in seconds (default **15.00**); controls final-frame alignment and valid cut range. |
 | `visual_style` | **Auto** or a specific H3-compatible visual style hint. |
 | `shot_count` | **0** lets the model choose; a positive value is validated as an exact shot count. |
 | `audio_usage` | Infer from prompt, copy/reuse, reference only, or ignore connected audio. |
-| `max_tokens` | Generation budget, default **4096** to accommodate detailed ref2VA output. |
+| `max_tokens` | Output budget for each analysis, generation, and repair pass; default **4096**. **0** removes the node-imposed limit; EOS, model context capacity, and API server limits still apply. |
 | `device_placement` | **cuda** by default to prevent intermittent CPU-offloaded runs; use **auto** only when the checkpoint cannot fit fully in VRAM. |
 | `enable_thinking` | Default **OFF** and normally should remain off for H3. Thinking can exhaust `max_tokens` before required fields such as `detailed_description`. |
 | `image_1`…`image_4` | Optional still references. Base workflows use only their prescribed sockets; ref2VA numbers connected images densely. |
-| `video` | Optional VHS-style `IMAGE` frame batch, with `video_fps` and `max_video_frames` matching Smart LLM. |
+| `video` | Optional `IMAGE` frame batch. Every frame is passed in input order, with no node frame cap or resampling. `video_fps` and `max_video_frames` have been removed from H3. IMAGE batches carry no FPS metadata; exact source timestamps are unavailable. |
 | `audio` | Optional standard `AUDIO` dictionary, directly connectable from VideoHelperSuite **Load Audio**. |
+
+For Unsloth, load the model in Desktop/Studio and create a key in **Settings → API**, then set **backend = API**, enter the server URL and key, click **Fetch API models**, and choose the model (or leave `api_model` blank when exactly one model is exposed). See [Unsloth's API guide](https://unsloth.ai/docs/basics/api). The selected model/server must support images for stills and video, and OpenAI-style `input_audio` for connected audio. API video is sent as a sequence of lossless PNG image parts containing every input frame; no native video upload or fabricated timing is used. Large batches remain subject to the server's request/context capacity. Saved nodes from the previous layout migrate their widget values when loaded; obsolete video sampling controls are discarded.
 
 Base image mapping:
 
@@ -340,7 +354,7 @@ The audio socket accepts `{"waveform": Tensor[B,C,T], "sample_rate": int}`, the 
 
 **Outputs:** `h3_prompt` is a clean paste-ready H3 prompt with no analysis or markdown wrapper. `analysis` contains the model's factual notes about the connected references and can be left unconnected.
 
-Because this node normally performs two model generations (analysis and prompt writing), with up to two additional generations when repair is required, it takes longer than a single Smart LLM call. The model remains loaded between passes and follows the `unload_model` setting after completion.
+Because this node normally performs two model generations (analysis and prompt writing), with up to two additional generations when repair is required, it takes longer than a single Smart LLM call. Local models remain loaded between passes and follow the `unload_model` setting after completion. With `unload_model` enabled, the API model is unloaded through [Unsloth's management endpoint](https://github.com/unslothai/unsloth/blob/main/studio/backend/routes/inference.py) after all passes, including cleanup after a failed run. Other API providers can still generate prompts with `unload_model` disabled. After an unload, the server must load the model again before the next request (or support loading the requested ID automatically).
 
 ### Smart H3 Prompt
 

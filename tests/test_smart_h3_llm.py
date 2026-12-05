@@ -296,8 +296,6 @@ class PipelineTests(unittest.TestCase):
                 device_placement="cuda",
                 enable_thinking=False,
                 unload_model=False,
-                video_fps=30.0,
-                max_video_frames=32,
             )
         self.assertEqual(prompt, valid)
         self.assertEqual(analysis, "PICTURES\nA factual red ball.")
@@ -350,8 +348,6 @@ class PipelineTests(unittest.TestCase):
                 device_placement="cuda",
                 enable_thinking=False,
                 unload_model=False,
-                video_fps=30.0,
-                max_video_frames=32,
             )
         self.assertEqual(prompt, valid)
         self.assertEqual(len(calls), 4)

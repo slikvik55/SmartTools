@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,13 @@ from .SmartLLM import (
     _throw_if_interrupted,
     _validate_model_folder,
 )
+
+from .llm_prompt_utils import (
+    parse_output_replacements as _parse_output_replacements,
+    apply_output_replacements as _apply_output_replacements,
+)
+from . import h3_api
+from .h3_prompt_files import read_prompt_file
 
 logger = logging.getLogger(__name__)
 
@@ -668,6 +677,12 @@ class SmartH3LLM:
                         "tooltip": "Full local Hugging Face multimodal model snapshot.",
                     },
                 ),
+                "backend": (["Local model", "API"], {"default": "Local model"}),
+                "api_url": ("STRING", {"default": "http://localhost:8888/v1", "tooltip": "OpenAI-compatible server base URL. Use the URL shown by Unsloth."}),
+                "api_model": ("STRING", {"default": "", "tooltip": "Server model ID. Fetch API models to choose from the list, or type an ID. Blank discovers the model when exactly one is available."}),
+                "api_key": ("STRING", {"default": "", "tooltip": "Bearer key, or env:VARIABLE to read a key from the server environment."}),
+                "prompt_folder": ("STRING", {"default": "", "tooltip": "Folder containing optional Markdown prompt files."}),
+                "prompt_file": (["None"], {"default": "None", "tooltip": "Selected Markdown is appended to the system prompts."}),
                 "skill": (
                     ["base", "ref2VA"],
                     {"default": "base", "tooltip": "H3 base mode or full-reference mode."},
@@ -711,14 +726,6 @@ class SmartH3LLM:
                         "tooltip": "ref2VA only. How the connected source video is used.",
                     },
                 ),
-                "prompt": (
-                    "STRING",
-                    {
-                        "default": "",
-                        "multiline": True,
-                        "tooltip": "Describe the desired target video and how references should be used.",
-                    },
-                ),
                 "verbatim_dialogue": (
                     "STRING",
                     {
@@ -739,21 +746,13 @@ class SmartH3LLM:
                 "audio_usage": (list(_AUDIO_USAGES), {"default": "Auto from prompt"}),
                 "max_tokens": (
                     "INT",
-                    {"default": 4096, "min": 256, "max": 16384, "step": 1},
+                    {"default": 4096, "min": 0, "max": 2147483647, "step": 1, "tooltip": "0 = no node-imposed output limit; model/server limits still apply."},
                 ),
                 "attn_implementation": (
                     ["sdpa", "eager", "flash_attention_2"],
                     {"default": "sdpa"},
                 ),
-                "unload_model": ("BOOLEAN", {"default": False}),
-                "video_fps": (
-                    "FLOAT",
-                    {"default": 30.0, "min": 0.1, "max": 120.0, "step": 0.1},
-                ),
-                "max_video_frames": (
-                    "INT",
-                    {"default": 32, "min": 0, "max": 4096, "step": 1},
-                ),
+                "unload_model": ("BOOLEAN", {"default": False, "tooltip": "Unload after all passes. API mode requires Unsloth's model-unload endpoint."}),
                 "device_placement": (
                     ["cuda", "auto"],
                     {
@@ -774,6 +773,20 @@ class SmartH3LLM:
                         ),
                     },
                 ),
+                "find_replace": (
+                    "STRING",
+                    {
+                        "default": "", "multiline": True,
+                        "tooltip": "One {starting words},{replacement text} rule per line. Literal, case-sensitive replacements run in order on the final output after validation. Braces are delimiters; all matches are replaced. Use {} to delete text.",
+                    },
+                ),
+                "prompt": (
+                    "STRING",
+                    {
+                        "default": "", "multiline": True,
+                        "tooltip": "Describe the desired target video and how references should be used.",
+                    },
+                ),
             },
             "optional": {
                 "image_1": ("IMAGE",),
@@ -785,6 +798,12 @@ class SmartH3LLM:
             },
         }
 
+    @classmethod
+    def VALIDATE_INPUTS(cls, prompt_file):
+        # Choices are populated per node by the folder discovery route. The selected
+        # path is strictly checked and read at execution, including API submissions.
+        return True
+
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("h3_prompt", "analysis")
     FUNCTION = "run"
@@ -792,7 +811,7 @@ class SmartH3LLM:
     CATEGORY = "slikvik/LLM"
     DISPLAY_NAME = "Smart H3 LLM"
     DESCRIPTION = (
-        "Analyzes optional picture, video, and VHS/ComfyUI audio references with a local "
+        "Analyzes optional picture, video, and VHS/ComfyUI audio references with a local or API "
         "multimodal model, then writes and validates a MiniMax H3 prompt."
     )
 
@@ -818,14 +837,19 @@ class SmartH3LLM:
         device_placement: str,
         enable_thinking: bool,
         unload_model: bool,
-        video_fps: float,
-        max_video_frames: int,
         image_1: torch.Tensor | None = None,
         image_2: torch.Tensor | None = None,
         image_3: torch.Tensor | None = None,
         image_4: torch.Tensor | None = None,
         video: torch.Tensor | None = None,
         audio: dict[str, Any] | None = None,
+        backend: str = "Local model",
+        api_url: str = "http://localhost:8888/v1",
+        api_model: str = "",
+        api_key: str = "",
+        prompt_folder: str = "",
+        prompt_file: str = "None",
+        find_replace: str = "",
     ):
         return (
             model_folder,
@@ -847,8 +871,8 @@ class SmartH3LLM:
             device_placement,
             bool(enable_thinking),
             bool(unload_model),
-            float(video_fps),
-            int(max_video_frames),
+            backend, api_url, api_model, api_key, prompt_folder, prompt_file, find_replace,
+            hashlib.sha256(read_prompt_file(prompt_folder, prompt_file).encode("utf-8")).hexdigest(),
             *(_image_tensor_cache_key(image) for image in (image_1, image_2, image_3, image_4)),
             _image_tensor_cache_key(video),
             _audio_cache_key(audio),
@@ -875,15 +899,21 @@ class SmartH3LLM:
         device_placement: str,
         enable_thinking: bool,
         unload_model: bool,
-        video_fps: float,
-        max_video_frames: int,
         image_1: torch.Tensor | None = None,
         image_2: torch.Tensor | None = None,
         image_3: torch.Tensor | None = None,
         image_4: torch.Tensor | None = None,
         video: torch.Tensor | None = None,
         audio: dict[str, Any] | None = None,
+        backend: str = "Local model",
+        api_url: str = "http://localhost:8888/v1",
+        api_model: str = "",
+        api_key: str = "",
+        prompt_folder: str = "",
+        prompt_file: str = "None",
+        find_replace: str = "",
     ):
+        replacement_pairs = _parse_output_replacements(find_replace)
         skill = "ref2VA" if skill == "ref2VA" else "base"
         workflow = base_workflow if base_workflow in _BASE_WORKFLOWS else "T2VA"
         duration_text = _format_duration(video_duration)
@@ -904,7 +934,7 @@ class SmartH3LLM:
         )
         pil_images = [_comfy_image_to_pil(image) for image in active_tensors]
         pil_video = (
-            _comfy_batch_to_pils(video, int(max_video_frames)) if video is not None else None
+            _comfy_batch_to_pils(video, int(video.shape[0])) if video is not None else None
         )
         use_audio = audio is not None and audio_usage != "Ignore"
         audio_waveform, audio_duration = _prepare_comfy_audio(audio if use_audio else None)
@@ -938,27 +968,44 @@ class SmartH3LLM:
             audio_duration,
         )
 
-        resolved = _validate_model_folder(model_folder)
-        attn_norm = _normalize_attn(attn_implementation)
-        placement = _normalize_device_placement(device_placement)
-        cache_key = (resolved, attn_norm, placement)
+        if int(max_tokens) < 0:
+            raise ValueError("SmartH3LLM: max_tokens must be zero or positive.")
+        extra_prompt = read_prompt_file(prompt_folder, prompt_file)
+        def system_with_file(system):
+            return system + (f"\n\nSELECTED MARKDOWN GUIDANCE ({prompt_file})\n{extra_prompt}" if extra_prompt else "")
+
+        cache_key = None
         _throw_if_interrupted()
-        model, processor = _load_model(resolved, attn_norm, placement)
+        if backend == "API":
+            root, remote_model = h3_api.resolve_model(api_url, api_key, api_model)
+            def generate(**kwargs):
+                _throw_if_interrupted()
+                result = h3_api.generate(root, remote_model, api_key, **kwargs)
+                _throw_if_interrupted()
+                return result
+        elif backend == "Local model":
+            resolved = _validate_model_folder(model_folder)
+            attn_norm = _normalize_attn(attn_implementation)
+            placement = _normalize_device_placement(device_placement)
+            cache_key = (resolved, attn_norm, placement)
+            model, processor = _load_model(resolved, attn_norm, placement)
+            def generate(**kwargs):
+                return _generate_text(model, processor, **kwargs)
+        else:
+            raise ValueError("SmartH3LLM: unknown backend.")
         try:
-            analysis = _generate_text(
-                model,
-                processor,
-                system_prompt=_analysis_system_prompt(),
+            analysis = generate(
+                system_prompt=system_with_file(_analysis_system_prompt()),
                 user_prompt=_analysis_user_prompt(inventory, prompt),
-                max_tokens=min(2048, max(512, int(max_tokens))),
+                max_tokens=int(max_tokens),
                 pil_images=pil_images,
                 pil_video=pil_video,
-                video_fps=float(video_fps),
+                video_fps=None,
                 audio_waveform=audio_waveform,
                 do_sample=False,
                 enable_thinking=bool(enable_thinking),
             ).strip()
-            generation_system = _generation_system_prompt(skill, workflow)
+            generation_system = system_with_file(_generation_system_prompt(skill, workflow))
             generation_user = _generation_user_prompt(
                 skill,
                 workflow,
@@ -969,9 +1016,7 @@ class SmartH3LLM:
                 controls,
                 required_ref_tasks,
             )
-            draft = _generate_text(
-                model,
-                processor,
+            draft = generate(
                 system_prompt=generation_system,
                 user_prompt=generation_user,
                 max_tokens=int(max_tokens),
@@ -1016,9 +1061,7 @@ class SmartH3LLM:
                     generation_user,
                 )
                 cleaned = _sanitize_output(
-                    _generate_text(
-                        model,
-                        processor,
+                    generate(
                         system_prompt=repair_system,
                         user_prompt=repair_user,
                         max_tokens=int(max_tokens),
@@ -1050,10 +1093,21 @@ class SmartH3LLM:
                     f"{max_repair_passes} repair passes:\n- "
                     + "\n- ".join(errors)
                 )
-            return cleaned, analysis
+            return _apply_output_replacements(cleaned, replacement_pairs), analysis
         finally:
             if unload_model:
-                _free_cache_entry(cache_key)
+                if cache_key is not None:
+                    _free_cache_entry(cache_key)
+                else:
+                    failed = sys.exc_info()[0] is not None
+                    try:
+                        h3_api.unload(root, remote_model, api_key)
+                    except Exception:
+                        if not failed:
+                            raise
+                        # Keep the original inference/interruption error if cleanup
+                        # also fails; still record the failed unload in the log.
+                        logger.exception("SmartH3LLM: API unload also failed during error cleanup.")
 
 
 NODE_CLASS_MAPPINGS = {"SmartH3LLM": SmartH3LLM}

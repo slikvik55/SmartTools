@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,10 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+from . import h3_api
+from .h3_prompt_files import read_prompt_file
+from .llm_prompt_utils import parse_output_replacements, apply_output_replacements
 
 logger = logging.getLogger(__name__)
 
@@ -544,7 +550,7 @@ def _prepare_processor_inputs(
     user_prompt: str,
     pil_images: list[Any],
     pil_video: list[Any] | None = None,
-    video_fps: float = 30.0,
+    video_fps: float | None = 30.0,
     audio_waveform: torch.Tensor | None = None,
     enable_thinking: bool = False,
 ) -> Any:
@@ -564,14 +570,10 @@ def _prepare_processor_inputs(
     if pil_video:
         fps = float(video_fps) if video_fps and video_fps > 0 else 30.0
         # fps / sample_fps: temporal metadata for pre-sampled frame lists (Qwen3-VL / Gemma 4).
-        user_content.append(
-            {
-                "type": "video",
-                "video": pil_video,
-                "fps": fps,
-                "sample_fps": fps,
-            }
-        )
+        video_content = {"type": "video", "video": pil_video}
+        if video_fps is not None:
+            video_content.update(fps=fps, sample_fps=fps)
+        user_content.append(video_content)
     if audio_waveform is not None:
         user_content.append({"type": "audio", "audio": audio_waveform})
     user_content.append({"type": "text", "text": user_prompt or ""})
@@ -588,15 +590,14 @@ def _prepare_processor_inputs(
         proc_kw["images"] = pil_images
     if pil_video:
         fps = float(video_fps) if video_fps and video_fps > 0 else 30.0
-        metadata = _build_video_metadata(pil_video, fps)
         proc_kw["videos"] = [pil_video]
         # Qwen3-VL reads fps from video_metadata for timestamp prompts; videos_kwargs
         # alone is not enough for pre-sampled frame lists (defaults to 24 with a warning).
-        proc_kw["video_metadata"] = [metadata]
-        proc_kw["videos_kwargs"] = {
-            "fps": fps,
-            "do_sample_frames": False,
-        }
+        if video_fps is not None:
+            proc_kw["video_metadata"] = [_build_video_metadata(pil_video, fps)]
+        proc_kw["videos_kwargs"] = {"do_sample_frames": False}
+        if video_fps is not None:
+            proc_kw["videos_kwargs"]["fps"] = fps
     if audio_waveform is not None:
         proc_kw["audio"] = audio_waveform
 
@@ -641,7 +642,7 @@ def _generate_text(
     max_tokens: int,
     pil_images: list[Any] | None = None,
     pil_video: list[Any] | None = None,
-    video_fps: float = 30.0,
+    video_fps: float | None = 30.0,
     audio_waveform: torch.Tensor | None = None,
     do_sample: bool | None = None,
     enable_thinking: bool = False,
@@ -654,7 +655,7 @@ def _generate_text(
         user_prompt,
         pil_images or [],
         pil_video=pil_video,
-        video_fps=float(video_fps),
+        video_fps=video_fps,
         audio_waveform=audio_waveform,
         enable_thinking=bool(enable_thinking),
     )
@@ -666,7 +667,15 @@ def _generate_text(
         input_len,
         int(max_tokens),
     )
-    gen_kw: dict[str, Any] = {**inputs, "max_new_tokens": int(max_tokens)}
+    if int(max_tokens) < 0:
+        raise ValueError("SmartLLM: max_tokens must be zero or positive.")
+    gen_kw: dict[str, Any] = dict(inputs)
+    if int(max_tokens) > 0:
+        gen_kw["max_new_tokens"] = int(max_tokens)
+    else:
+        # Override both HF's default 20-token max_length and checkpoint budgets.
+        # EOS and ComfyUI interruption still stop generation normally.
+        gen_kw.update(max_new_tokens=None, max_length=sys.maxsize)
     if do_sample is not None:
         gen_kw["do_sample"] = bool(do_sample)
     stop = _generation_stopping_criteria()
@@ -685,7 +694,7 @@ def _generate_text(
         elapsed,
         len(ids_list) / elapsed,
     )
-    if len(ids_list) >= int(max_tokens):
+    if int(max_tokens) > 0 and len(ids_list) >= int(max_tokens):
         logger.warning(
             "SmartLLM: generation reached max_new_tokens=%d. The response may be truncated; "
             "if it contains reasoning but no final answer, keep enable_thinking OFF.",
@@ -698,7 +707,7 @@ def _generate_text(
 
 
 class SmartLLM:
-    """Run a local HF VL model (AutoProcessor) from a safetensors snapshot folder."""
+    """Run a local Hugging Face model or an OpenAI-compatible multimodal API."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -712,6 +721,12 @@ class SmartLLM:
                         "tooltip": "Path to a full HF model folder (config.json, tokenizer, *.safetensors).",
                     },
                 ),
+                "backend": (["Local model", "API"], {"default": "Local model"}),
+                "api_url": ("STRING", {"default": "http://localhost:8888/v1", "tooltip": "OpenAI-compatible server base URL."}),
+                "api_model": ("STRING", {"default": "", "tooltip": "Click Fetch API models to choose a model, or enter its ID. Blank discovers exactly one available model."}),
+                "api_key": ("STRING", {"default": "", "tooltip": "Bearer key, or env:VARIABLE to read it from the ComfyUI server environment."}),
+                "prompt_folder": ("STRING", {"default": "", "tooltip": "Folder containing optional UTF-8 Markdown prompt files."}),
+                "prompt_file": (["None"], {"default": "None", "tooltip": "Selected Markdown is appended to system_prompt."}),
                 "system_prompt": (
                     "STRING",
                     {
@@ -720,22 +735,14 @@ class SmartLLM:
                         "tooltip": "Optional system message.",
                     },
                 ),
-                "prompt": (
-                    "STRING",
-                    {
-                        "default": "",
-                        "multiline": True,
-                        "tooltip": "User prompt / instruction.",
-                    },
-                ),
                 "max_tokens": (
                     "INT",
                     {
                         "default": 512,
-                        "min": 1,
-                        "max": 8192,
+                        "min": 0,
+                        "max": 2147483647,
                         "step": 1,
-                        "tooltip": "Maximum new tokens to generate (decode budget). Raise if replies look cut off.",
+                        "tooltip": "Maximum new tokens; 0 removes the node-imposed limit. Model/server limits still apply.",
                     },
                 ),
                 "attn_implementation": (
@@ -754,35 +761,7 @@ class SmartLLM:
                         "default": False,
                         "label_on": "Unload ON",
                         "label_off": "Unload OFF",
-                        "tooltip": "When ON, remove the model from VRAM after this node finishes.",
-                    },
-                ),
-                "video_fps": (
-                    "FLOAT",
-                    {
-                        "default": 30.0,
-                        "min": 0.1,
-                        "max": 120.0,
-                        "step": 0.1,
-                        "tooltip": (
-                            "Frame rate of the `video` IMAGE batch (match VHS force_rate / loaded fps). "
-                            "Used for temporal grounding; ignored when video is disconnected."
-                        ),
-                    },
-                ),
-                "max_video_frames": (
-                    "INT",
-                    {
-                        "default": 32,
-                        "min": 0,
-                        "max": 4096,
-                        "step": 1,
-                        "tooltip": (
-                            "Max frames from `video` (evenly spaced). "
-                            "0 = use all frames, but batches larger than "
-                            f"{_SAFE_MAX_VIDEO_FRAMES} are auto-capped for safety. "
-                            "Use VHS frame_load_cap for long clips. Ignored when video is disconnected."
-                        ),
+                        "tooltip": "Unload after this node finishes. API mode requires Unsloth model-control access and verifies the model is no longer resident.",
                     },
                 ),
                 "device_placement": (
@@ -807,6 +786,16 @@ class SmartLLM:
                         ),
                     },
                 ),
+                "find_replace": ("STRING", {"default": "", "multiline": True,
+                    "tooltip": "One {starting words},{replacement text} rule per line. Literal, case-sensitive replacements run in order on the final output. Use {} to delete text."}),
+                "prompt": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "multiline": True,
+                        "tooltip": "User prompt / instruction.",
+                    },
+                ),
             },
             "optional": {
                 "image": (
@@ -821,14 +810,19 @@ class SmartLLM:
                     "IMAGE",
                     {
                         "tooltip": (
-                            "Optional. Video as an IMAGE frame batch (e.g. VideoHelperSuite Load Video "
-                            "IMAGE output). Keep max_video_frames modest (default 32); full clips at "
-                            "30fps are very slow and hard to cancel mid-generate."
+                            "Optional video IMAGE batch. Every frame is kept in input order. "
+                            "IMAGE batches carry no source FPS metadata."
                         ),
                     },
                 ),
+                "audio": ("AUDIO", {"tooltip": "Optional standard ComfyUI audio; the selected model/server must support audio input."}),
             },
         }
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, prompt_file):
+        # Per-node choices are discovered by the shared UI; execution validates paths.
+        return True
 
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("text",)
@@ -837,9 +831,8 @@ class SmartLLM:
     CATEGORY = "slikvik/LLM"
     DISPLAY_NAME = "Smart LLM"
     DESCRIPTION = (
-        "Local HF vision-language model via Transformers (AutoProcessor + "
-        "AutoModelForImageTextToText) from a safetensors snapshot. "
-        "Optional `image` / `image_2` / `video` (IMAGE frame batch) enable multimodal mode."
+        "Run a local Hugging Face model or OpenAI-compatible API with optional "
+        "image, video and audio references, Markdown guidance and final text replacements."
     )
 
     @classmethod
@@ -853,11 +846,17 @@ class SmartLLM:
         device_placement: str,
         enable_thinking: bool,
         unload_model: bool,
-        video_fps: float = 30.0,
-        max_video_frames: int = 32,
         image: torch.Tensor | None = None,
         image_2: torch.Tensor | None = None,
         video: torch.Tensor | None = None,
+        audio: dict[str, Any] | None = None,
+        backend: str = "Local model",
+        api_url: str = "http://localhost:8888/v1",
+        api_model: str = "",
+        api_key: str = "",
+        prompt_folder: str = "",
+        prompt_file: str = "None",
+        find_replace: str = "",
     ):
         return (
             model_folder,
@@ -868,8 +867,9 @@ class SmartLLM:
             device_placement,
             bool(enable_thinking),
             unload_model,
-            float(video_fps),
-            int(max_video_frames),
+            backend, api_url, api_model, api_key, prompt_folder, prompt_file, find_replace,
+            hashlib.sha256(read_prompt_file(prompt_folder, prompt_file).encode("utf-8")).hexdigest(),
+            _audio_cache_key(audio),
             _image_tensor_cache_key(image),
             _image_tensor_cache_key(image_2),
             _image_tensor_cache_key(video),
@@ -885,17 +885,25 @@ class SmartLLM:
         device_placement: str,
         enable_thinking: bool,
         unload_model: bool,
-        video_fps: float = 30.0,
-        max_video_frames: int = 32,
         image: torch.Tensor | None = None,
         image_2: torch.Tensor | None = None,
         video: torch.Tensor | None = None,
+        audio: dict[str, Any] | None = None,
+        backend: str = "Local model",
+        api_url: str = "http://localhost:8888/v1",
+        api_model: str = "",
+        api_key: str = "",
+        prompt_folder: str = "",
+        prompt_file: str = "None",
+        find_replace: str = "",
     ):
-        resolved = _validate_model_folder(model_folder)
-        attn_norm = _normalize_attn(attn_implementation)
-        placement = _normalize_device_placement(device_placement)
-        cache_key = (resolved, attn_norm, placement)
-
+        replacement_pairs = parse_output_replacements(find_replace, "SmartLLM")
+        if int(max_tokens) < 0:
+            raise ValueError("SmartLLM: max_tokens must be zero or positive.")
+        extra_prompt = read_prompt_file(prompt_folder, prompt_file)
+        combined_system = system_prompt
+        if extra_prompt:
+            combined_system += f"\n\nSELECTED MARKDOWN GUIDANCE ({prompt_file})\n{extra_prompt}"
         _throw_if_interrupted()
 
         pil_images: list[Any] = []
@@ -912,29 +920,44 @@ class SmartLLM:
                     tuple(video.shape),
                     int(video.shape[0]),
                 )
-            pil_video = _comfy_batch_to_pils(video, int(max_video_frames))
+            pil_video = _comfy_batch_to_pils(video, int(video.shape[0]))
 
+        waveform, _ = _prepare_comfy_audio(audio)
+        cache_key = None
         _throw_if_interrupted()
-        model, processor = _load_model(resolved, attn_norm, placement)
-
-        _throw_if_interrupted()
-        logger.info("SmartLLM: running processor (images=%d, video_frames=%d)…", len(pil_images), len(pil_video or []))
-        text = _generate_text(
-            model,
-            processor,
-            system_prompt=system_prompt,
-            user_prompt=prompt,
-            max_tokens=int(max_tokens),
-            pil_images=pil_images,
-            pil_video=pil_video,
-            video_fps=float(video_fps),
-            enable_thinking=bool(enable_thinking),
-        )
-
-        if unload_model:
-            _free_cache_entry(cache_key)
-
-        return (text,)
+        if backend == "API":
+            root, remote_model = h3_api.resolve_model(api_url, api_key, api_model)
+        elif backend == "Local model":
+            resolved = _validate_model_folder(model_folder)
+            attn_norm = _normalize_attn(attn_implementation)
+            placement = _normalize_device_placement(device_placement)
+            cache_key = (resolved, attn_norm, placement)
+            model, processor = _load_model(resolved, attn_norm, placement)
+        else:
+            raise ValueError("SmartLLM: unknown backend.")
+        try:
+            _throw_if_interrupted()
+            kwargs = dict(system_prompt=combined_system, user_prompt=prompt,
+                          max_tokens=int(max_tokens), pil_images=pil_images, pil_video=pil_video,
+                          video_fps=None, audio_waveform=waveform, enable_thinking=bool(enable_thinking))
+            if backend == "API":
+                text = h3_api.generate(root, remote_model, api_key, **kwargs)
+            else:
+                text = _generate_text(model, processor, **kwargs)
+            _throw_if_interrupted()
+            return (apply_output_replacements(text, replacement_pairs),)
+        finally:
+            if unload_model:
+                if cache_key is not None:
+                    _free_cache_entry(cache_key)
+                else:
+                    failed = sys.exc_info()[0] is not None
+                    try:
+                        h3_api.unload(root, remote_model, api_key)
+                    except Exception:
+                        if not failed:
+                            raise
+                        logger.exception("SmartLLM: API unload also failed during error cleanup.")
 
 
 NODE_CLASS_MAPPINGS = {

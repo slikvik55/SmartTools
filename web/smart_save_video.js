@@ -529,7 +529,8 @@ app.registerExtension({
             const origVideoEl = origPanel.video;
             let compareMode = false;
             let syncing = false;
-            const SYNC_EPS = 0.05;
+            let followerSeekPending = false;
+            const SYNC_EPS = 0.15;
 
             let fittingHeight = false;
             function fitHeight() {
@@ -602,11 +603,14 @@ app.registerExtension({
                     target = Math.min(masterT, Math.max(0, origVideoEl.duration - 0.001));
                 }
                 if (Math.abs((origVideoEl.currentTime || 0) - target) > SYNC_EPS) {
-                    syncing = true;
+                    // seeked is asynchronous, so the synchronous syncing guard alone
+                    // cannot distinguish this correction from a user scrub.
+                    followerSeekPending = true;
                     try {
                         origVideoEl.currentTime = target;
-                    } catch (_) {}
-                    syncing = false;
+                    } catch (_) {
+                        followerSeekPending = false;
+                    }
                 }
             }
 
@@ -614,12 +618,12 @@ app.registerExtension({
                 videoEl.addEventListener("play", () => {
                     if (!compareMode || syncing) return;
                     syncFollowerTime();
-                    const p = origVideoEl.play?.();
+                    const p = origVideoEl.paused ? origVideoEl.play?.() : null;
                     if (p && typeof p.catch === "function") p.catch(() => {});
                 });
                 videoEl.addEventListener("pause", () => {
                     if (!compareMode || syncing) return;
-                    origVideoEl.pause?.();
+                    if (!origVideoEl.paused) origVideoEl.pause?.();
                 });
                 videoEl.addEventListener("seeked", () => {
                     if (!compareMode || syncing) return;
@@ -634,6 +638,10 @@ app.registerExtension({
                 videoEl.addEventListener("timeupdate", syncFollowerTime);
                 // Keep follower from drifting when user scrubs original controls.
                 origVideoEl.addEventListener("seeked", () => {
+                    if (followerSeekPending) {
+                        followerSeekPending = false;
+                        return;
+                    }
                     if (!compareMode || syncing) return;
                     syncing = true;
                     try {
@@ -643,17 +651,18 @@ app.registerExtension({
                 });
                 origVideoEl.addEventListener("play", () => {
                     if (!compareMode || syncing) return;
-                    const p = videoEl.play?.();
+                    const p = videoEl.paused ? videoEl.play?.() : null;
                     if (p && typeof p.catch === "function") p.catch(() => {});
                 });
                 origVideoEl.addEventListener("pause", () => {
                     if (!compareMode || syncing) return;
-                    videoEl.pause?.();
+                    if (!videoEl.paused) videoEl.pause?.();
                 });
             }
             wireSync();
 
             function setPreviewSource(info, originalInfo) {
+                followerSeekPending = false;
                 compareMode = !!(originalInfo?.filename);
                 newPanel.label.style.display = compareMode ? "" : "none";
                 origPanel.panel.style.display = compareMode ? "" : "none";

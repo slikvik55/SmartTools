@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import torch
+
+from test_smart_h3_llm import llm
+
+
+def inputs(**overrides):
+    values = {key: spec[1]["default"] for key, spec in llm.SmartLLM.INPUT_TYPES()["required"].items()}
+    values.update(overrides)
+    return values
+
+
+class SmartLLMTests(unittest.TestCase):
+    def test_api_media_markdown_replacements_and_cleanup(self):
+        events = []
+        def generate(*args, **kwargs):
+            events.append("generate")
+            return "test1 test1"
+        def unload(*args):
+            events.append("unload")
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "guide.md").write_text("Extra guidance.", encoding="utf-8")
+            waveform = torch.zeros(1, 1, 16000)
+            args = inputs(backend="API", system_prompt="My system message.", prompt="My request.",
+                          api_key="env:MY_KEY", max_tokens=0, prompt_folder=folder, prompt_file="guide.md",
+                          find_replace="{test1},{hello}", unload_model=True,
+                          image=torch.zeros(1, 2, 3, 3), image_2=torch.zeros(1, 2, 3, 3),
+                          video=torch.zeros(129, 2, 3, 3),
+                          audio={"waveform": waveform, "sample_rate": 16000})
+            with (mock.patch.object(llm, "_load_model") as local,
+                  mock.patch.object(llm.h3_api, "resolve_model", return_value=("http://test/v1", "chosen")),
+                  mock.patch.object(llm.h3_api, "generate", side_effect=generate) as request,
+                  mock.patch.object(llm.h3_api, "unload", side_effect=unload) as cleanup):
+                self.assertEqual(llm.SmartLLM().run(**args), ("hello hello",))
+            local.assert_not_called()
+            self.assertEqual(events, ["generate", "unload"])
+            cleanup.assert_called_once_with("http://test/v1", "chosen", "env:MY_KEY")
+            kwargs = request.call_args.kwargs
+            self.assertIn("My system message.", kwargs["system_prompt"])
+            self.assertIn("Extra guidance.", kwargs["system_prompt"])
+            self.assertEqual(kwargs["user_prompt"], "My request.")
+            self.assertEqual(kwargs["max_tokens"], 0)
+            self.assertEqual(len(kwargs["pil_images"]), 2)
+            self.assertEqual(len(kwargs["pil_video"]), 129)
+            self.assertIsNone(kwargs["video_fps"])
+            self.assertEqual(tuple(kwargs["audio_waveform"].shape), (1, 16000))
+            first = llm.SmartLLM.IS_CHANGED(**args)
+            Path(folder, "guide.md").write_text("Edited guidance.", encoding="utf-8")
+            self.assertNotEqual(first, llm.SmartLLM.IS_CHANGED(**args))
+            self.assertNotEqual(llm.SmartLLM.IS_CHANGED(**args),
+                                llm.SmartLLM.IS_CHANGED(**{**args, "find_replace": ""}))
+
+    def test_local_path_preserves_user_prompts_and_unloads_on_failure(self):
+        args = inputs(model_folder="model", system_prompt="system", prompt="request", unload_model=True)
+        with (mock.patch.object(llm, "_validate_model_folder", return_value="model"),
+              mock.patch.object(llm, "_load_model", return_value=("model_object", "processor")),
+              mock.patch.object(llm, "_generate_text", return_value="result") as generate,
+              mock.patch.object(llm, "_free_cache_entry") as cleanup,
+              mock.patch.object(llm.h3_api, "resolve_model") as remote):
+            self.assertEqual(llm.SmartLLM().run(**args), ("result",))
+            self.assertEqual(generate.call_args.args, ("model_object", "processor"))
+            self.assertEqual(generate.call_args.kwargs["system_prompt"], "system")
+            self.assertEqual(generate.call_args.kwargs["user_prompt"], "request")
+            cleanup.assert_called_once_with(("model", "sdpa", "cuda"))
+            remote.assert_not_called()
+            cleanup.reset_mock()
+            generate.side_effect = RuntimeError("generation failed")
+            with self.assertRaisesRegex(RuntimeError, "generation failed"):
+                llm.SmartLLM().run(**args)
+            cleanup.assert_called_once()
+
+    def test_api_cleanup_failure_does_not_mask_generation_error(self):
+        with (mock.patch.object(llm.h3_api, "resolve_model", return_value=("http://test/v1", "chosen")),
+              mock.patch.object(llm.h3_api, "generate", side_effect=ValueError("generation failed")),
+              mock.patch.object(llm.h3_api, "unload", side_effect=RuntimeError("unload failed")),
+              self.assertLogs(llm.logger, level="ERROR")):
+            with self.assertRaisesRegex(ValueError, "generation failed"):
+                llm.SmartLLM().run(**inputs(backend="API", unload_model=True))
+
+    def test_schema_and_invalid_replacements(self):
+        schema = llm.SmartLLM.INPUT_TYPES()
+        self.assertEqual(list(schema["required"])[-1], "prompt")
+        self.assertEqual(schema["required"]["max_tokens"][1]["min"], 0)
+        self.assertIn("audio", schema["optional"])
+        self.assertNotIn("max_video_frames", schema["required"])
+        self.assertNotIn("video_fps", schema["required"])
+        with mock.patch.object(llm.h3_api, "resolve_model") as resolve:
+            with self.assertRaisesRegex(ValueError, "SmartLLM: find_replace line 1"):
+                llm.SmartLLM().run(**inputs(backend="API", find_replace="invalid"))
+            resolve.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
