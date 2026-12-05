@@ -1,0 +1,437 @@
+# Regression coverage ported from LatentAnchor.
+"""Tests for the nodes ported from ComfyUI-H3-Motion-Context-MultiRef.
+Run from the node folder:  python tests/test_motion_context_port.py
+Stand-ins for the few ComfyUI modules these nodes use are installed when ComfyUI isn't importable."""
+import importlib, os, re, shutil, sys, tempfile, types
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(ROOT))
+sys.path.insert(0, os.path.join(ROOT, "tests", "h3_context_port"))
+import _comfy_stubs  # noqa: E402,F401
+import torch
+
+OUT = _comfy_stubs.OUT
+
+import importlib.util, pathlib
+_spec = importlib.util.spec_from_file_location("_smarttools_h3_port", pathlib.Path(ROOT) / "h3_context" / "__init__.py", submodule_search_locations=[str(pathlib.Path(ROOT) / "h3_context")])
+pkg = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = pkg
+_spec.loader.exec_module(pkg)
+torch.set_num_threads(1)
+io = importlib.import_module(pkg.__name__ + ".h3_mc_latent_io")
+core = importlib.import_module(pkg.__name__ + ".h3_mc_core")
+stream = importlib.import_module(pkg.__name__ + ".h3_mc_streaming")
+NT = sys.modules["comfy.nested_tensor"].NestedTensor
+g = torch.Generator().manual_seed(0)
+
+
+def clip(T=37, A=207):
+    return {"samples": [torch.randn(1, 24, T, 6, 8, generator=g), torch.randn(1, 64, 1, A, generator=g)]}
+
+
+def test_registered_with_distinct_ids():
+    assert "SmartH3ContinuationAnchor" in pkg.NODE_CLASS_MAPPINGS
+    assert set(pkg.NODE_CLASS_MAPPINGS) == set(pkg.NODE_DISPLAY_NAME_MAPPINGS)
+    for key, cls in pkg.NODE_CLASS_MAPPINGS.items():
+        assert key.startswith("SmartH3") and cls.__name__ == key
+        assert pkg.NODE_DISPLAY_NAME_MAPPINGS[key].startswith("Smart H3 ")
+        assert cls.CATEGORY == "slikvik/H3"
+    assert stream.SmartH3StreamAVExtensionsToVHS.OUTPUT_NODE is True
+
+
+def test_pack_registration_preserves_existing_nodes_and_original_ids():
+    import ast
+    import pathlib
+    root = pathlib.Path(ROOT)
+    package_name = "_smarttools_h3_integration"
+    # Isolate unrelated SmartTools dependencies while executing the actual pack entry point.
+    tree = ast.parse((root / "__init__.py").read_text(encoding="utf-8"))
+    existing = {}
+    for statement in tree.body:
+        if not isinstance(statement, ast.ImportFrom) or statement.level != 1 or statement.module == "h3_context":
+            continue
+        module = types.ModuleType(package_name + "." + statement.module)
+        sentinel = type(statement.module, (), {})
+        existing[statement.module] = sentinel
+        module.NODE_CLASS_MAPPINGS = {statement.module: sentinel}
+        module.NODE_DISPLAY_NAME_MAPPINGS = {statement.module: statement.module}
+        sys.modules[module.__name__] = module
+    spec = importlib.util.spec_from_file_location(package_name, root / "__init__.py", submodule_search_locations=[str(root)])
+    full_pack = importlib.util.module_from_spec(spec)
+    sys.modules[package_name] = full_pack
+    spec.loader.exec_module(full_pack)
+    assert len(full_pack.NODE_CLASS_MAPPINGS) == len(existing) + len(pkg.NODE_CLASS_MAPPINGS)
+    assert all(full_pack.NODE_CLASS_MAPPINGS[key] is cls for key, cls in existing.items())
+    assert set(pkg.NODE_CLASS_MAPPINGS) <= set(full_pack.NODE_CLASS_MAPPINGS)
+    originals = {key.replace("SmartH3", "MiniMaxH3"): object() for key in pkg.NODE_CLASS_MAPPINGS}
+    originals["MiniMaxH3StreamLiveExtensionAVToVHS"] = originals.pop("MiniMaxH3StreamAVExtensionsToVHS")
+    merged = {**originals, **full_pack.NODE_CLASS_MAPPINGS}
+    assert len(merged) == len(originals) + len(full_pack.NODE_CLASS_MAPPINGS)
+    assert all(merged[key] is cls for key, cls in originals.items())
+
+
+def test_vhs_dependency_is_resolved_only_when_streaming():
+    mappings = sys.modules["nodes"].NODE_CLASS_MAPPINGS
+    saved = mappings.pop("VHS_VideoCombine", None)
+    try:
+        assert stream.SmartH3StreamAVExtensionsToVHS.INPUT_TYPES()
+        try:
+            stream._resolve_vhs_video_combine()
+        except RuntimeError as error:
+            assert "ComfyUI-VideoHelperSuite" in str(error)
+        else:
+            raise AssertionError("Missing VHS must raise a useful error at execution time")
+    finally:
+        if saved is not None:
+            mappings["VHS_VideoCombine"] = saved
+
+
+def test_save_load_roundtrip_and_names():
+    c = clip(); v, a = c["samples"]
+    nested = {"samples": NT((v, a))}
+    path = io.SmartH3MotionContextSaveLatent().save(nested, "h3_test/clip", 2)
+    path = path["result"][0] if isinstance(path, dict) else path[0]
+    assert os.path.basename(path) == "clip_00002.safetensors"
+    back = io.SmartH3MotionContextLoadLatent().load("h3_test", 2)[0]["samples"]
+    assert isinstance(back, list) and torch.equal(back[0], v) and torch.equal(back[1], a)
+    auto = io.SmartH3MotionContextSaveLatent().save(nested, "h3_test/clip", 0)
+    auto = auto["result"][0] if isinstance(auto, dict) else auto[0]
+    assert auto.endswith("_.safetensors")                       # auto-numbered saves keep their underscore
+    try:
+        io.SmartH3MotionContextLoadLatent().load("h3_test", 7); assert False
+    except Exception:
+        pass
+
+
+def test_selected_latent_mode():
+    from unittest import mock
+    c = clip()
+    (path,) = io.SmartH3MotionContextSaveLatent().save(c, "selected/clip", 1)
+    loader = io.SmartH3MotionContextLoadLatent()
+    with mock.patch.object(io.folder_paths, "get_input_directory", return_value=OUT, create=True):
+        selected = os.path.relpath(path, OUT)
+        loaded = loader.load("missing", 99, False, selected)[0]["samples"]
+        assert all(torch.equal(a, b) for a, b in zip(loaded, c["samples"]))
+        assert loader.IS_CHANGED("missing", 99, False, selected) != float("inf")
+        try:
+            loader.load("missing", 0, False, "")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Missing selection should fail")
+
+
+def test_save_failure_preserves_previous_slot_and_cleans_temporary_file():
+    from unittest import mock
+    saver = io.SmartH3MotionContextSaveLatent()
+    (path,) = saver.save(clip(), "h3_failure/clip", 2)
+    with open(path, "rb") as source:
+        before = source.read()
+    def partial_write(tensors, filename, **kwargs):
+        assert filename != path and not filename.endswith(".safetensors")
+        with open(filename, "wb") as destination:
+            destination.write(b"unfinished")
+        raise OSError("Access is denied")
+    for patched, failure in (("_st_save", partial_write), ("os.replace", PermissionError("locked"))):
+        options = {"side_effect": failure}
+        with mock.patch.object(io, "_st_save", **options) if patched == "_st_save" else mock.patch.object(io.os, "replace", **options):
+            try:
+                saver.save(clip(), "h3_failure/clip", 2)
+            except RuntimeError as error:
+                assert path in str(error) and "left unchanged" in str(error)
+            else:
+                raise AssertionError("Expected save failure")
+        with open(path, "rb") as source:
+            assert source.read() == before
+        assert os.listdir(os.path.dirname(path)) == ["clip_00002.safetensors"]
+
+
+def test_overwrite_keeps_cached_loaded_latent_unchanged():
+    saver = io.SmartH3MotionContextSaveLatent()
+    first = clip()
+    saver.save(first, "h3_reroll/clip", 2)
+    (loaded,) = io.SmartH3MotionContextLoadLatent().load("h3_reroll", 2)
+    second = clip(T=12, A=65)
+    saver.save(second, "h3_reroll/clip", 2)
+    (new,) = io.SmartH3MotionContextLoadLatent().load("h3_reroll", 2)
+    assert all(torch.equal(a, b) for a, b in zip(first["samples"], loaded["samples"]))
+    assert all(torch.equal(a, b) for a, b in zip(second["samples"], new["samples"]))
+
+
+def test_windows_locked_slot_is_preserved_and_can_be_saved_after_release():
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+    windows = ctypes.WinDLL("kernel32", use_last_error=True)
+    windows.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    windows.CreateFileW.restype = wintypes.HANDLE
+    windows.CloseHandle.argtypes = [wintypes.HANDLE]
+    windows.CloseHandle.restype = wintypes.BOOL
+    saver = io.SmartH3MotionContextSaveLatent()
+    (path,) = saver.save(clip(), "h3_windows_lock/clip", 2)
+    # Deny writes and replacement while a reader has the clip open.
+    handle = windows.CreateFileW(path, 0x80000000, 1, None, 3, 0x80, None)
+    assert handle != ctypes.c_void_p(-1).value, ctypes.get_last_error()
+    replacement = clip(T=12, A=65)
+    try:
+        try:
+            io._st_save(dict(zip(("video", "audio"), replacement["samples"])), path)
+        except Exception:
+            pass
+        else:
+            raise AssertionError("Windows reader should block the original direct-write implementation")
+        with open(path, "rb") as source:
+            before = source.read()
+        try:
+            saver.save(replacement, "h3_windows_lock/clip", 2)
+        except RuntimeError as error:
+            assert path in str(error) and "locked" in str(error)
+        else:
+            raise AssertionError("A locked clip slot must report the destination path")
+        with open(path, "rb") as source:
+            assert source.read() == before
+        assert os.listdir(os.path.dirname(path)) == ["clip_00002.safetensors"]
+    finally:
+        windows.CloseHandle(handle)
+    saver.save(replacement, "h3_windows_lock/clip", 2)
+    (loaded,) = io.SmartH3MotionContextLoadLatent().load("h3_windows_lock", 2)
+    assert all(torch.equal(a, b) for a, b in zip(replacement["samples"], loaded["samples"]))
+
+def test_context_copies_tail_and_masks_it():
+    src = clip()
+    tgt = {"samples": NT((torch.zeros(1, 24, 37, 6, 8), torch.zeros(1, 64, 1, 207)))}
+    out, trim = core.SmartH3GeneratedAVMaskedContext().prepare(tgt, src, 39, 0)
+    v, a = out["samples"].unbind(); vm, am = out["noise_mask"].unbind()
+    assert trim == 39
+    assert torch.equal(v[:, :, :12], src["samples"][0][:, :, -12:]) and torch.all(v[:, :, 12:] == 0)
+    assert torch.equal(a[..., :65], src["samples"][1][..., -65:]) and torch.all(a[..., 65:] == 0)
+    assert torch.all(vm[:, :, :12] == 0) and torch.all(vm[:, :, 12:] == 1)
+    assert torch.all(am[..., :65] == 0) and torch.all(am[..., 65:] == 1)
+
+def test_context_audio_feather_and_rejects_short_context():
+    src = clip()
+    tgt = {"samples": NT((torch.zeros(1, 24, 37, 6, 8), torch.zeros(1, 64, 1, 207)))}
+    out, _ = core.SmartH3GeneratedAVMaskedContext().prepare(tgt, src, 39, 8)
+    am = out["noise_mask"].unbind()[1][0, 0, 0]
+    assert torch.all(am[:57] == 0) and torch.all(am[57:64] > 0) and float(am[64]) == 1.0
+    for ctx in (5, 22):                                         # need 39+ frames for an exact AV boundary
+        try:
+            core.SmartH3GeneratedAVMaskedContext().prepare(tgt, src, ctx, 8); assert False
+        except ValueError:
+            pass
+
+def test_native_mask_support_is_required():
+    model = sys.modules["comfy.ldm.minimax.model"]
+    if not hasattr(model.MiniMaxH3Model.forward, "__code__") or "STUB" in os.environ.get("H3_TEST", "STUB"):
+        saved = model.MiniMaxH3Model.forward
+        model.MiniMaxH3Model.forward = lambda self, x, timestep, context, **kw: None
+        try:
+            core._require_h3_mask_support(); assert False
+        except RuntimeError as e:
+            assert "PR #15375" in str(e)
+        finally:
+            model.MiniMaxH3Model.forward = saved
+    assert core._require_h3_mask_support() is True
+
+
+def _spans(T):
+    return [(c * 17 + (0 if p == 0 else 1 + 4 * (p - 1)), 1 if p == 0 else 4)
+            for c, p in (divmod(t, 5) for t in range(T))]
+
+class _VideoVAE:
+    def decode(self, z):
+        sp = _spans(z.shape[2])
+        rgb = torch.sigmoid(z[0, :3]).permute(1, 2, 3, 0)
+        f = torch.empty(sp[-1][0] + sp[-1][1], *rgb.shape[1:])
+        for t, (s, n) in enumerate(sp):
+            f[s:s + n] = rgb[t]
+        return f.unsqueeze(0)
+
+class _AudioVAE:
+    audio_sample_rate = 48000
+    def decode(self, a):
+        return torch.tanh(a[0, :2, 0].repeat_interleave(1200, -1).T).unsqueeze(0)
+
+class _FakeVHS:
+    last = {}
+    def combine_video(self, images=None, audio=None, **kw):
+        _FakeVHS.last = {"frames": torch.stack([torch.as_tensor(f) for f in images]), "audio": audio, "kw": kw}
+        return {"ui": {"gifs": [{"filename": "x.mp4", "type": "output", "subfolder": ""}]},
+                "result": ((True, ["x.mp4"]),)}
+
+def _stream(overlap):
+    sys.modules["nodes"].NODE_CLASS_MAPPINGS["VHS_VideoCombine"] = _FakeVHS
+    torch.manual_seed(5)
+    starter, exts = clip(), [clip() for _ in range(3)]
+    kw = {"extension_%d" % (i + 1): e for i, e in enumerate(exts)}
+    out = stream.SmartH3StreamAVExtensionsToVHS().stream_to_vhs(
+        _VideoVAE(), _AudioVAE(), start_mode="generated", input_count=6, context_frames=39,
+        video_overlap_frames=overlap, starter_latent=starter, **kw)
+    return out, dict(_FakeVHS.last)
+
+def test_stream_timeline_audio_and_sink():
+    global g
+    g = torch.Generator().manual_seed(9)
+    out, rec = _stream(39)
+    assert rec["frames"].shape[0] == 124 + 3 * (124 - 39)       # 379 frames
+    assert rec["audio"]["sample_rate"] == 48000 and rec["audio"]["waveform"].shape[-1] == 379 * 2000
+    assert rec["kw"]["frame_rate"] == 24 and out["ui"]["animated"] == (True,)
+    files = out["result"][0]
+    assert files == (True, ["x.mp4"])
+
+def test_overlap_only_changes_the_seams():
+    global g
+    g = torch.Generator().manual_seed(9); _, a = _stream(39)
+    g = torch.Generator().manual_seed(9); _, b = _stream(5)
+    fa, fb = a["frames"], b["frames"]
+    diff = (fa - fb).abs().flatten(1).amax(dim=1) > 0
+    changed = torch.nonzero(diff).flatten().tolist()
+    seams = [124 + i * 85 for i in range(3)]                     # each join ends at these frames
+    assert changed and all(any(s - 39 <= f < s for s in seams) for f in changed)
+    assert torch.equal(a["audio"]["waveform"], b["audio"]["waveform"])   # audio placement ignores video overlap
+
+
+def _widget_names(node_cls):
+    """Widget order as the frontend builds it: required then optional, skipping socket-only types."""
+    it = node_cls.INPUT_TYPES()
+    names = []
+    for section in ("required", "optional"):
+        for name, spec in it.get(section, {}).items():
+            kind, opts = spec[0], (spec[1] if len(spec) > 1 else {})
+            if opts.get("forceInput") or opts.get("lazy") and kind in ("IMAGE", "AUDIO", "LATENT", "VHS_FILENAMES"):
+                continue
+            if isinstance(kind, list) or kind in ("INT", "FLOAT", "STRING", "BOOLEAN"):
+                names.append(name)
+    return names
+
+def test_start_mode_is_a_dropdown_added_last():
+    node = stream.SmartH3StreamAVExtensionsToVHS
+    it = node.INPUT_TYPES()
+    assert "start_mode" not in it["required"]
+    kind, opts = it["optional"]["start_mode"]
+    assert kind == ["start with T2V/I2V", "start from existing video"] and opts["default"] == "start with T2V/I2V"
+    names = _widget_names(node)
+    i = names.index("start_mode")
+    # every original widget keeps its position; start_mode and the colour settings come after them
+    assert names[:5] == ["input_count", "context_frames", "video_overlap_frames", "source_fps", "crop"]
+    assert all(not n.startswith("colour_") for n in names[:i])
+    assert names[i + 1:] == ["colour_anchor", "colour_strength"]
+
+def test_start_mode_mapping_including_old_values():
+    n = stream._normalize_start_mode
+    for v in ("start from existing video", "Start from existing video", "existing_video", "load_video"):
+        assert n(v) == "existing_video", v
+    for v in ("start with T2V/I2V", "generate_starter", "generated", "", None):
+        assert n(v) == "generated", v
+
+def test_lazy_inputs_follow_the_dropdown():
+    node = stream.SmartH3StreamAVExtensionsToVHS()
+    base = dict(video_vae=None, audio_vae=None, input_count=2, context_frames=39, video_overlap_frames=5,
+                source_fps=24.0, crop="disabled", filename_prefix="x", pix_fmt="yuv420p", crf=19,
+                save_metadata=False, trim_to_audio=True, save_output=True)
+    t2v = node.check_lazy_status(**base, start_mode="start with T2V/I2V", starter_latent=None)
+    assert t2v == ["starter_latent"]
+    for mode in ("start from existing video", "load_video"):
+        ex = node.check_lazy_status(**base, start_mode=mode, source_frames=None, source_audio=None)
+        assert ex == ["source_frames", "source_audio"], (mode, ex)
+    assert node.check_lazy_status(**base, starter_latent=None) == ["starter_latent"]     # default when absent
+
+def test_stream_runs_with_dropdown_value():
+    global g
+    sys.modules["nodes"].NODE_CLASS_MAPPINGS["VHS_VideoCombine"] = _FakeVHS
+    g = torch.Generator().manual_seed(9)
+    starter, exts = clip(), [clip() for _ in range(2)]
+    out = stream.SmartH3StreamAVExtensionsToVHS().stream_to_vhs(
+        _VideoVAE(), _AudioVAE(), start_mode="start with T2V/I2V", input_count=6, context_frames=39,
+        video_overlap_frames=5, starter_latent=starter, extension_1=exts[0], extension_2=exts[1])
+    assert _FakeVHS.last["frames"].shape[0] == 124 + 2 * 85
+
+
+def test_colour_correction_in_stream_keeps_timeline_and_first_clip():
+    global g
+    sys.modules["nodes"].NODE_CLASS_MAPPINGS["VHS_VideoCombine"] = _FakeVHS
+    res = {}
+    for on in (False, True):
+        g = torch.Generator().manual_seed(9)
+        starter, exts = clip(), [clip() for _ in range(2)]
+        stream.SmartH3StreamAVExtensionsToVHS().stream_to_vhs(
+            _VideoVAE(), _AudioVAE(), start_mode="start with T2V/I2V", input_count=6, context_frames=39,
+            video_overlap_frames=5, starter_latent=starter, extension_1=exts[0], extension_2=exts[1],
+            colour_anchor=on, colour_strength=1.0)
+        res[on] = _FakeVHS.last
+    off, on = res[False]["frames"], res[True]["frames"]
+    assert off.shape == on.shape                                         # same timeline
+    assert torch.equal(off[:124], on[:124])                              # clip 1 is never changed
+    assert torch.equal(res[False]["audio"]["waveform"], res[True]["audio"]["waveform"])
+
+def test_continuation_anchor_uses_first_clip_and_preserves_masked_av():
+    class Model:
+        def clone(self):
+            return Model()
+
+        def get_model_object(self, name):
+            assert name == "latent_format"
+            return types.SimpleNamespace(process_in=lambda x: x * 2)
+
+        def set_model_sampler_post_cfg_function(self, fn, disable_cfg1_optimization):
+            self.hook = fn
+
+    model = Model()
+    anchor = pkg.SmartH3ContinuationAnchor()
+    first = clip()
+    assert "enabled" not in anchor.INPUT_TYPES()["required"]
+    passed_model, passed_latent = anchor.patch(model, masked_latent=first)
+    assert passed_model is model and passed_latent is first
+    assert anchor.check_lazy_status(masked_latent=first, first_clip=None) == []
+    root = first["samples"][0]
+    root.zero_()
+    root[:, :, :-12] = 100  # exclude the opening from the anchor
+    root[:, :, -12::5] = 2
+    masked, _ = core.SmartH3GeneratedAVMaskedContext().prepare(clip(), first)
+    assert anchor.check_lazy_status(masked_latent=masked, first_clip=None) == ["first_clip"]
+    assert anchor.check_lazy_status(masked_latent=masked, first_clip=None, strength=0) == []
+    assert anchor.check_lazy_status(masked_latent=masked) == []
+    passed_model, passed_latent = anchor.patch(model, masked_latent=masked, strength=0)
+    assert passed_model is model and passed_latent is masked
+    video, sound = masked["samples"].unbind()
+    prediction = video.clone()
+    prediction[:, :, 12:] = torch.randn_like(video[:, :, 12:]) * 4 + 10
+    args = {"denoised": NT((prediction, sound)), "model_options": {
+        "transformer_options": {"sample_sigmas": torch.tensor([1., 0.5, 0.])}},
+        "sigma": torch.tensor([1.])}
+    assert anchor.patch(model, first, masked, 0) == (model, masked)
+    for mode in ("full", "contrast_only"):
+        patched, returned = anchor.patch(model, first, masked, 1, mode)
+        assert returned is masked and not hasattr(model, "hook")
+        adjusted, audio = patched.hook(args).unbind()
+        assert audio is sound and torch.equal(adjusted[:, :, :12], prediction[:, :, :12])
+        assert adjusted[:, :, 20:].std(dim=(-2, -1)).max() < 1e-5
+        if mode == "full":
+            assert (adjusted[:, :, 20::5] - 4).abs().max() < 1e-5
+            assert adjusted[:, :, 21::5].abs().max() < 1e-5
+        else:
+            assert torch.allclose(adjusted[:, :, 12:].mean((-2, -1)), prediction[:, :, 12:].mean((-2, -1)))
+    mask = masked["noise_mask"].unbind()[0]
+    mask[:, :, 15, 0, 0] = 0
+    try:
+        anchor.patch(model, first, masked)
+    except ValueError as error:
+        assert "frozen video prefix" in str(error)
+    else:
+        raise AssertionError("A partial spatial mask was accepted")
+
+
+if __name__ == "__main__":
+    import traceback
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn(); print("PASS", name)
+        except Exception:
+            failed += 1; print("FAIL", name); traceback.print_exc()
+    shutil.rmtree(OUT, ignore_errors=True)
+    print("\n%d passed, %d failed" % (len(tests) - failed, failed))
+
+    sys.exit(1 if failed else 0)

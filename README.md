@@ -1,6 +1,6 @@
 # SmartTools
 
-Custom nodes for [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Category: **slikvik** / **slikvik/Image** / **slikvik/LLM** / **slikvik/Prompt**.
+Custom nodes for [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Category: **slikvik** / **slikvik/Image** / **slikvik/LLM** / **slikvik/Prompt** / **slikvik/H3**.
 
 ## Installation
 
@@ -14,6 +14,80 @@ Dependencies match a typical ComfyUI install: **PyTorch**, **NumPy**, **Pillow**
 C:\APPS\AI\ComfyEasyInstall\ComfyUI-Easy-Install\python_embeded\python.exe -m pip install -r C:\APPS\AI\ComfyEasyInstall\ComfyUI-Easy-Install\ComfyUI\custom_nodes\SmartTools\requirements.txt
 
 ## Nodes
+
+### Smart H3 latent context and streaming
+
+Seven self-contained ports from **ComfyUI-H3-LatentAnchor** and the Smart H3
+Continuation Anchor are available under `slikvik/H3`.
+All supporting Python code and frontend extensions are included in SmartTools;
+LatentAnchor and the original Motion Context packs are not required.
+
+| Display name | Node ID |
+|---|---|
+| Smart H3 Motion Context Load Latent | `SmartH3MotionContextLoadLatent` |
+| Smart H3 Motion Context Save Latent | `SmartH3MotionContextSaveLatent` |
+| Smart H3 Latent To AV | `SmartH3LatentToAV` |
+| Smart H3 Extract Context Tail | `SmartH3ExtractContextTail` |
+| Smart H3 Insert Context Tail | `SmartH3InsertContextTail` |
+| Smart H3 Generated AV Masked Context | `SmartH3GeneratedAVMaskedContext` |
+| Smart H3 Continuation Anchor | `SmartH3ContinuationAnchor` |
+| Smart H3 Stream AV Extensions to VHS | `SmartH3StreamAVExtensionsToVHS` |
+
+These IDs differ from the original `MiniMaxH3…` IDs, so both versions can coexist
+in one workflow. Existing original nodes remain original nodes; add the Smart
+versions to use this pack's implementations. The frontend extensions target
+the Smart streaming node only.
+
+- **Save / Load:** lossless video + audio `.safetensors`, compatible with the
+  original pack's saved files. Paths are absolute or relative to ComfyUI's output
+  directory. `clip_index > 0` uses a fixed clip slot; `0` saves a new numbered
+  attempt or loads the newest file in a folder.
+  Saves finish in a temporary file before replacing the slot, so a failed write
+  preserves the previous clip. Loaded tensors own their memory rather than
+  retaining file-backed storage. If Windows reports access denied, the error
+  includes the destination: close readers of that file, check folder permissions,
+  or choose a fresh prefix such as `h3_context/new_chain/clip`.
+- **Extract / Insert:** extract a context tail for refinement, protect its audio
+  and exact seam tokens, then replace only the refined video tail. Feed Extract's
+  `overlap_frames` into the streaming node's `video_overlap_frames`.
+- **Latent To AV:** convert Load Latent's video/audio list into the standard
+  nested AV latent accepted by VAE Decode and VAE Decode Audio. Preserves both
+  streams and other latent metadata, and removes the noise mask from the result.
+- **Generated AV Masked Context:** copy the previous latent's tail into the next
+  target latent with native per-token video/audio masks. Requires ComfyUI's
+  native MiniMax H3 mask support. Timing stays at 24 fps with exact AV boundaries.
+- **Continuation Anchor** reduces colour and texture drift during sampling. For
+  clip 1, feed the starter latent into `masked_latent`. When the latent has
+  no noise mask, the node passes the model and latent through automatically
+  without loading `first_clip`. For
+  clips 2 onward, feed the finished first clip's AV latent to `first_clip`,
+  the current Generated AV Masked Context output to `masked_latent`, and the
+  sampling model to `model`. Wire the returned model to the guider and the
+  returned latent to the sampler. Start each hop from the same unpatched model.
+  Keep clip 1 fixed while advancing the mask node's source to the previous clip.
+  The anchor measures the final 12 tokens of clip 1 (39 frames on a standard H3 clip)
+  and corrects the generated video separately for H3's two token phases.
+  Start with `full` at 0.70. Use `contrast_only` for deliberate lighting changes,
+  or 0 strength to bypass. Start a new anchor when the shot changes.
+  This node applies the scene-anchor approach described by
+  [H3 Continuity Studio](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio).
+- **Stream AV Extensions to VHS:** decode clips one at a time and stream them
+  into **ComfyUI-VideoHelperSuite** (`VHS_VideoCombine`), which is required only
+  when executing this node. Supports generated starters or an existing video,
+  1–64 extension sockets via **Update inputs**, seam blending, and optional colour
+  correction. This Smart version is an output node and needs no separate final
+  stream sink. Connect `preview_gate` when clip previews must finish first.
+
+Restart ComfyUI and refresh the browser after installing. The ported code lives
+in [`h3_context/`](h3_context/) and retains upstream attribution and the included
+[GPL-3.0 license](h3_context/LICENSE-GPL-3.0), including Motion Context contributions
+by NikoDemon80 and contributors.
+
+Regression checks (use ComfyUI's Python environment, with PyTorch and safetensors):
+`python -B tests/test_h3_context_port.py` and
+`node tests/test_h3_context_frontend.cjs`.
+
+---
 
 ### Smart Resizer
 
