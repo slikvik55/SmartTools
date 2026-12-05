@@ -290,7 +290,7 @@ Works with any checkpoint those Auto classes load — for example **Qwen3-VL** (
 |--------|--------|
 | `backend` | **Local model** uses the local checkpoint; **API** uses the URL, model ID, and key below. Attention/device controls apply to local models. |
 | `api_url` / `api_key` | OpenAI-compatible server base URL (default `http://localhost:8888/v1`) and Bearer key. Use `env:VARIABLE` to read the key from the ComfyUI server environment. |
-| `api_model` | Click **Fetch API models**, then choose from **API model list**, or type an ID. **(Auto)** clears the ID and requires exactly one model to be available. |
+| `api_model` | Click **Fetch API models**, then select a model in this dropdown. **(Auto)** selects the server's only available model. |
 | `prompt_folder` / `prompt_file` | Folder containing UTF-8 `.md` files and the file to append to your system prompt. **Refresh Markdown files** reloads the list; editing the selected file invalidates the node cache. **None** omits extra guidance. |
 | `model_folder` | Absolute or `~` path to the directory you downloaded (e.g. with `huggingface-cli download ... --local-dir ...`). Must contain `config.json` and safetensors weights. |
 | `system_prompt` | Optional multiline system message. |

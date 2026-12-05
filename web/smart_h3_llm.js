@@ -17,17 +17,12 @@ app.registerExtension({
             if (apiModel && apiUrl && apiKey) {
                 let modelRevision = 0;
                 const automatic = "(Auto)";
-                const modelList = isH3 ? apiModel : this.addWidget("combo", "API model list", automatic, value => {
-                    apiModel.value = value === automatic ? "" : value;
-                    apiModel.callback?.(apiModel.value);
-                    app.graph?.setDirtyCanvas(true, true);
-                }, { values: [automatic], serialize: false });
                 this.syncApiModelList = () => {
                     const selected = apiModel.value || automatic;
-                    if (!modelList.options.values?.includes(selected)) {
-                        modelList.options.values = [...(modelList.options.values || []), selected];
+                    if (!apiModel.options.values?.includes(selected)) {
+                        apiModel.options.values = [...(apiModel.options.values || []), selected];
                     }
-                    if (modelList.value !== selected) modelList.value = selected;
+                    if (apiModel.value !== selected) apiModel.value = selected;
                 };
                 const modelChanged = apiModel.callback;
                 apiModel.callback = (...args) => {
@@ -39,7 +34,7 @@ app.registerExtension({
                     widget.callback = (...args) => {
                         changed?.apply(widget, args);
                         ++modelRevision;
-                        modelList.options.values = [automatic];
+                        apiModel.options.values = [automatic];
                         this.syncApiModelList();
                     };
                 }
@@ -56,7 +51,7 @@ app.registerExtension({
                         if (current !== modelRevision) return;
                         if (!response.ok) throw new Error(data.error || "Cannot fetch API models.");
                         if (!Array.isArray(data.models)) throw new Error("Invalid API model list.");
-                        modelList.options.values = [automatic, ...data.models];
+                        apiModel.options.values = [automatic, ...data.models];
                         this.syncApiModelList();
                         this.apiModelsError = null;
                         if (!data.models.length) {

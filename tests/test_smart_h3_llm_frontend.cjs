@@ -129,7 +129,10 @@ async function main() {
     sw("api_key").value = "env:TEST_KEY";
     models = ["smart-model"];
     await sw("Fetch API models").callback();
-    sw("API model list").callback("smart-model");
+    assert.equal(sw("API model list"), undefined);
+    assert.deepEqual(Array.from(sw("api_model").options.values), ["(Auto)", "smart-model"]);
+    sw("api_model").value = "smart-model";
+    sw("api_model").callback("smart-model");
     assert.equal(sw("api_model").value, "smart-model");
     sw("find_replace").value = "{one},{two}";
     const smartSaved = { widgets_values: smart.widgets.map(w => w.options.serialize === false ? null : w.value) };

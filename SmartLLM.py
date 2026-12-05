@@ -723,7 +723,7 @@ class SmartLLM:
                 ),
                 "backend": (["Local model", "API"], {"default": "Local model"}),
                 "api_url": ("STRING", {"default": "http://localhost:8888/v1", "tooltip": "OpenAI-compatible server base URL."}),
-                "api_model": ("STRING", {"default": "", "tooltip": "Click Fetch API models to choose a model, or enter its ID. Blank discovers exactly one available model."}),
+                "api_model": (["(Auto)"], {"default": "(Auto)", "tooltip": "Fetch API models to populate this list. Auto selects the server's only available model."}),
                 "api_key": ("STRING", {"default": "", "tooltip": "Bearer key, or env:VARIABLE to read it from the ComfyUI server environment."}),
                 "prompt_folder": ("STRING", {"default": "", "tooltip": "Folder containing optional UTF-8 Markdown prompt files."}),
                 "prompt_file": (["None"], {"default": "None", "tooltip": "Selected Markdown is appended to system_prompt."}),
@@ -820,7 +820,7 @@ class SmartLLM:
         }
 
     @classmethod
-    def VALIDATE_INPUTS(cls, prompt_file):
+    def VALIDATE_INPUTS(cls, prompt_file, api_model="(Auto)"):
         # Per-node choices are discovered by the shared UI; execution validates paths.
         return True
 
@@ -926,7 +926,7 @@ class SmartLLM:
         cache_key = None
         _throw_if_interrupted()
         if backend == "API":
-            root, remote_model = h3_api.resolve_model(api_url, api_key, api_model)
+            root, remote_model = h3_api.resolve_model(api_url, api_key, "" if api_model == "(Auto)" else api_model)
         elif backend == "Local model":
             resolved = _validate_model_folder(model_folder)
             attn_norm = _normalize_attn(attn_implementation)

@@ -34,11 +34,12 @@ class SmartLLMTests(unittest.TestCase):
                           video=torch.zeros(129, 2, 3, 3),
                           audio={"waveform": waveform, "sample_rate": 16000})
             with (mock.patch.object(llm, "_load_model") as local,
-                  mock.patch.object(llm.h3_api, "resolve_model", return_value=("http://test/v1", "chosen")),
+                  mock.patch.object(llm.h3_api, "resolve_model", return_value=("http://test/v1", "chosen")) as resolve,
                   mock.patch.object(llm.h3_api, "generate", side_effect=generate) as request,
                   mock.patch.object(llm.h3_api, "unload", side_effect=unload) as cleanup):
                 self.assertEqual(llm.SmartLLM().run(**args), ("hello hello",))
             local.assert_not_called()
+            resolve.assert_called_once_with(args["api_url"], args["api_key"], "")
             self.assertEqual(events, ["generate", "unload"])
             cleanup.assert_called_once_with("http://test/v1", "chosen", "env:MY_KEY")
             kwargs = request.call_args.kwargs
@@ -85,6 +86,7 @@ class SmartLLMTests(unittest.TestCase):
 
     def test_schema_and_invalid_replacements(self):
         schema = llm.SmartLLM.INPUT_TYPES()
+        self.assertEqual(schema["required"]["api_model"][0], ["(Auto)"])
         self.assertEqual(list(schema["required"])[-1], "prompt")
         self.assertEqual(schema["required"]["max_tokens"][1]["min"], 0)
         self.assertIn("audio", schema["optional"])
