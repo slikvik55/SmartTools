@@ -38,6 +38,52 @@ def test_registered_with_distinct_ids():
     assert stream.SmartH3StreamAVExtensionsToVHS.OUTPUT_NODE is True
 
 
+def test_project_continuation_reads_only_required_saved_slots():
+    from unittest import mock
+    node = pkg.NODE_CLASS_MAPPINGS["SmartH3ProjectContinuation"]()
+    save = io.SmartH3MotionContextSaveLatent().save
+    model, target = object(), clip()
+    name = "Project with spaces"
+    base = dict(model=model, latent=target, project_name=name)
+    first = node.prepare(**base, clip_number=1)
+    assert first[0] is model and first[1] is target
+    assert first[2:] == (0, "h3_context/Project with spaces/clip", 1)
+    assert node.IS_CHANGED(name, 1, "full", 0.7) == ()
+    root, previous = clip(), clip()
+    (root_path,) = save(root, *first[3:])
+
+    def check_anchor(model_arg, root_arg, masked, strength, mode):
+        assert model_arg is model and torch.equal(root_arg["samples"][0], root["samples"][0])
+        assert strength == 0.7 and mode == "full"
+        return "patched", masked
+
+    loader = io.SmartH3MotionContextLoadLatent
+    with mock.patch.object(pkg.SmartH3ContinuationAnchor, "patch", side_effect=check_anchor), \
+         mock.patch.object(loader, "load", autospec=True, side_effect=loader.load) as reads:
+        second = node.prepare(**base, clip_number=2)
+        assert reads.call_count == 1 and second[0] == "patched" and second[2] == 39
+        assert torch.equal(second[1]["samples"].unbind()[0][:, :, :12], root["samples"][0][:, :, -12:])
+        save(previous, *second[3:])
+        third = node.prepare(**base, clip_number=3)
+        assert reads.call_count == 3 and third[3:] == (first[3], 3)
+        assert torch.equal(third[1]["samples"].unbind()[0][:, :, :12], previous["samples"][0][:, :, -12:])
+
+    old_stamp = node.IS_CHANGED(name, 3, "full", 0.7)
+    save(clip(), first[3], 1)
+    assert old_stamp != node.IS_CHANGED(name, 3, "full", 0.7)
+    os.remove(root_path)
+    for mode, strength in (("disabled", 0.7), ("full", 0)):
+        plain = node.prepare(**base, clip_number=3, anchor_mode=mode, strength=strength)
+        assert plain[0] is model and "noise_mask" in plain[1] and plain[2] == 39
+        assert len(node.IS_CHANGED(name, 3, mode, strength)) == 1
+    try:
+        node.prepare(**base, clip_number=3)
+    except FileNotFoundError as error:
+        assert name in str(error) and "saved clip 1" in str(error)
+    else:
+        raise AssertionError("Missing anchor should identify the required project slot")
+
+
 def test_pack_registration_preserves_existing_nodes_and_original_ids():
     import ast
     import pathlib

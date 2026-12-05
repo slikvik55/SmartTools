@@ -18,7 +18,7 @@ C:\APPS\AI\ComfyEasyInstall\ComfyUI-Easy-Install\python_embeded\python.exe -m pi
 ### Smart H3 latent context and streaming
 
 Seven self-contained ports from **ComfyUI-H3-LatentAnchor** and the Smart H3
-Continuation Anchor are available under `slikvik/H3`.
+Continuation Anchor and Project Continuation nodes are available under `slikvik/H3`.
 All supporting Python code and frontend extensions are included in SmartTools;
 LatentAnchor and the original Motion Context packs are not required.
 
@@ -31,6 +31,7 @@ LatentAnchor and the original Motion Context packs are not required.
 | Smart H3 Insert Context Tail | `SmartH3InsertContextTail` |
 | Smart H3 Generated AV Masked Context | `SmartH3GeneratedAVMaskedContext` |
 | Smart H3 Continuation Anchor | `SmartH3ContinuationAnchor` |
+| Smart H3 Project Continuation | `SmartH3ProjectContinuation` |
 | Smart H3 Stream AV Extensions to VHS | `SmartH3StreamAVExtensionsToVHS` |
 
 These IDs differ from the original `MiniMaxH3…` IDs, so both versions can coexist
@@ -56,6 +57,15 @@ the Smart streaming node only.
 - **Generated AV Masked Context:** copy the previous latent's tail into the next
   target latent with native per-token video/audio masks. Requires ComfyUI's
   native MiniMax H3 mask support. Timing stays at 24 fps with exact AV boundaries.
+- **Project Continuation** takes your sampling model and fresh target AV latent.
+  Connect its model to the guider and its latent to the sampler. On the existing
+  **Smart H3 Motion Context Save Latent**, connect the sampler output to `latent`
+  and the project node's `filename_prefix` and `clip_index` to their matching inputs.
+  Set a project name and render clip 1. It passes through with zero trim and
+  saves to `output/h3_context/<project>/clip_00001.safetensors`. Increment
+  `clip_number` after each accepted render. Later clips load the previous slot
+  for overlap and use clip 1 for anchoring. Choose `disabled` or strength 0
+  for masking alone. Re-rendering the same number replaces that clip's saved slot.
 - **Continuation Anchor** reduces colour and texture drift during sampling. For
   clip 1, feed the starter latent into `masked_latent`. When the latent has
   no noise mask, the node passes the model and latent through automatically

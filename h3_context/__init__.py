@@ -9,9 +9,11 @@ from .h3_latent_convert import SmartH3LatentToAV
 from .h3_mc_core import SmartH3GeneratedAVMaskedContext
 from .h3_mc_latent_io import SmartH3MotionContextLoadLatent, SmartH3MotionContextSaveLatent
 from .h3_mc_streaming import SmartH3StreamAVExtensionsToVHS
+from .h3_project_continuation import SmartH3ProjectContinuation
 
 
 NODE_CLASS_MAPPINGS = {
+    "SmartH3ProjectContinuation": SmartH3ProjectContinuation,
     "SmartH3ContinuationAnchor": SmartH3ContinuationAnchor,
     "SmartH3LatentToAV": SmartH3LatentToAV,
     "SmartH3MotionContextLoadLatent": SmartH3MotionContextLoadLatent,
@@ -23,6 +25,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "SmartH3ProjectContinuation": "Smart H3 Project Continuation",
     "SmartH3ContinuationAnchor": "Smart H3 Continuation Anchor",
     "SmartH3LatentToAV": "Smart H3 Latent To AV",
     "SmartH3MotionContextLoadLatent": "Smart H3 Motion Context Load Latent",
