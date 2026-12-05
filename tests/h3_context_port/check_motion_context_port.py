@@ -72,6 +72,23 @@ def test_project_continuation_reads_only_required_saved_slots():
     save(clip(), first[3], 1)
     assert old_stamp != node.IS_CHANGED(name, 3, "full", 0.7)
     os.remove(root_path)
+    # Clip 4 can use clip 2's appearance and clip 3's motion without clip 1.
+    context = clip()
+    save(context, first[3], 3)
+    with mock.patch.object(pkg.SmartH3ContinuationAnchor, "patch",
+                           side_effect=lambda model, ref, masked, *args: (model, masked)) as patch:
+        fourth = node.prepare(**base, clip_number=4, anchor_clip=2)
+        assert torch.equal(patch.call_args.args[1]["samples"][0], previous["samples"][0])
+        assert torch.equal(fourth[1]["samples"].unbind()[0][:, :, :12], context["samples"][0][:, :, -12:])
+    stamp = node.IS_CHANGED(name, 4, "full", 0.7, anchor_clip=2)
+    save(clip(), first[3], 2)
+    assert stamp != node.IS_CHANGED(name, 4, "full", 0.7, anchor_clip=2)
+    try:
+        node.prepare(**base, clip_number=4, anchor_clip=4)
+    except ValueError as error:
+        assert "between 1 and 3" in str(error)
+    else:
+        raise AssertionError("The current output slot cannot anchor its own reroll")
     for mode, strength in (("disabled", 0.7), ("full", 0)):
         plain = node.prepare(**base, clip_number=3, anchor_mode=mode, strength=strength)
         assert plain[0] is model and "noise_mask" in plain[1] and plain[2] == 39
@@ -452,12 +469,18 @@ def test_continuation_anchor_uses_first_clip_and_preserves_masked_av():
         assert returned is masked and not hasattr(model, "hook")
         adjusted, audio = patched.hook(args).unbind()
         assert audio is sound and torch.equal(adjusted[:, :, :12], prediction[:, :, :12])
-        assert adjusted[:, :, 20:].std(dim=(-2, -1)).max() < 1e-5
+        # A constant anchor still has upstream's 1e-5 floor for std and HF.
+        assert adjusted[:, :, 20:].std(dim=(-2, -1)).max() < 2e-5
         if mode == "full":
-            assert (adjusted[:, :, 20::5] - 4).abs().max() < 1e-5
-            assert adjusted[:, :, 21::5].abs().max() < 1e-5
+            assert (adjusted[:, :, 20::5] - 4).abs().max() < 6e-5
+            assert adjusted[:, :, 21::5].abs().max() < 6e-5
         else:
-            assert torch.allclose(adjusted[:, :, 12:].mean((-2, -1)), prediction[:, :, 12:].mean((-2, -1)))
+            # For a flat reference at full strength, the four-frame tokens
+            # converge to their 3-tap temporal mean. Tokens 14 and 16
+            # are neighbours in this phase because token 15 is single-frame.
+            means = prediction.mean((-2, -1))
+            expected = 0.25 * means[:, :, 13] + 0.50 * means[:, :, 14] + 0.25 * means[:, :, 16]
+            torch.testing.assert_close(adjusted[:, :, 14].mean((-2, -1)), expected)
     mask = masked["noise_mask"].unbind()[0]
     mask[:, :, 15, 0, 0] = 0
     try:
@@ -466,6 +489,14 @@ def test_continuation_anchor_uses_first_clip_and_preserves_masked_av():
         assert "frozen video prefix" in str(error)
     else:
         raise AssertionError("A partial spatial mask was accepted")
+
+
+def test_anchor_weights_follow_separate_mean_and_detail_schedules():
+    from math import isclose
+    math_module = importlib.import_module(pkg.__name__ + ".h3_anchor_math")
+    for progress, mean, detail in ((0, .7, .7), (.75, .7, .7), (.875, .6475, .525), (1, .595, .35)):
+        actual_mean, actual_detail = math_module._schedule_weights(.7, progress)
+        assert isclose(actual_mean, mean) and isclose(actual_detail, detail)
 
 
 if __name__ == "__main__":

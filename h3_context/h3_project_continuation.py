@@ -18,13 +18,16 @@ def _project_prefix(project_name):
     return f"h3_context/{name}/clip"
 
 
-def _input_slots(clip_number, anchor_mode, strength):
+def _input_slots(clip_number, anchor_mode, strength, anchor_clip):
     if not 1 <= clip_number <= 9999:
         raise ValueError("Clip number must be between 1 and 9999.")
     if clip_number == 1:
         return ()
-    if clip_number > 2 and anchor_mode != "disabled" and strength > 0:
-        return (clip_number - 1, 1)
+    if anchor_mode != "disabled" and strength > 0:
+        if not 1 <= anchor_clip < clip_number:
+            raise ValueError(f"Choose an anchor_clip between 1 and {clip_number - 1} for clip {clip_number}.")
+        if anchor_clip != clip_number - 1:
+            return (clip_number - 1, anchor_clip)
     return (clip_number - 1,)
 
 
@@ -37,7 +40,7 @@ class SmartH3ProjectContinuation:
     FUNCTION = "prepare"
     RETURN_TYPES = ("MODEL", "LATENT", "INT", "STRING", "INT")
     RETURN_NAMES = ("model", "latent", "trim_frames", "filename_prefix", "clip_index")
-    DESCRIPTION = "Render a numbered H3 clip using the previous saved clip for overlap and optional clip 1 anchoring."
+    DESCRIPTION = "Continue motion from the previous saved clip and optionally anchor appearance to an earlier clip in the project."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -54,13 +57,16 @@ class SmartH3ProjectContinuation:
             "anchor_mode": (["full", "contrast_only", "disabled"], {
                 "tooltip": "Full anchors colour and texture. Contrast only allows exposure changes. Disabled still uses the previous clip for overlap."}),
             "strength": anchor["strength"],
+        }, "optional": {
+            "anchor_clip": ("INT", {"default": 1, "min": 1, "max": 9999,
+                                    "tooltip": "Earlier saved project clip used for colour and texture. Motion always continues from the previous clip."}),
         }}
 
     @classmethod
-    def IS_CHANGED(cls, project_name, clip_number, anchor_mode, strength, **kwargs):
+    def IS_CHANGED(cls, project_name, clip_number, anchor_mode, strength, anchor_clip=1, **kwargs):
         prefix = _project_prefix(project_name)
         stamps = []
-        for index in _input_slots(clip_number, anchor_mode, strength):
+        for index in _input_slots(clip_number, anchor_mode, strength, anchor_clip):
             path = _slot_path(prefix, index)
             try:
                 stat = path.stat()
@@ -70,9 +76,9 @@ class SmartH3ProjectContinuation:
         return tuple(stamps)
 
     def prepare(self, model, latent, project_name, clip_number, context_length=39,
-                audio_feather_ticks=8, anchor_mode="full", strength=0.7):
+                audio_feather_ticks=8, anchor_mode="full", strength=0.7, anchor_clip=1):
         prefix = _project_prefix(project_name)
-        slots = _input_slots(clip_number, anchor_mode, strength)
+        slots = _input_slots(clip_number, anchor_mode, strength, anchor_clip)
         if not slots:
             return model, latent, 0, prefix, clip_number
 
@@ -88,5 +94,5 @@ class SmartH3ProjectContinuation:
         masked, trim = SmartH3GeneratedAVMaskedContext().prepare(
             latent, loaded[clip_number - 1], context_length, audio_feather_ticks)
         if anchor_mode != "disabled" and strength > 0:
-            model, masked = SmartH3ContinuationAnchor().patch(model, loaded[1], masked, strength, anchor_mode)
+            model, masked = SmartH3ContinuationAnchor().patch(model, loaded[anchor_clip], masked, strength, anchor_mode)
         return model, masked, trim, prefix, clip_number

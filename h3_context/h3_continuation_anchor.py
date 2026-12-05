@@ -1,19 +1,12 @@
 """Sampler-side scene anchoring for SmartTools' masked MiniMax H3 continuations."""
 
 import torch
-import torch.nn.functional as F
 
 import comfy.nested_tensor
 import comfy.utils
 
+from . import h3_anchor_math as correction
 from .h3_mc_core import _streams_from_latent
-
-
-def _detail(video):
-    """Spatial high-pass residual, calculated independently on each token."""
-    planes = video.reshape(-1, 1, *video.shape[-2:])
-    smooth = F.avg_pool2d(F.pad(planes, (1, 1, 1, 1), mode="replicate"), 3, stride=1)
-    return video - smooth.reshape_as(video)
 
 
 def _prefix_length(latent, shape):
@@ -28,10 +21,6 @@ def _prefix_length(latent, shape):
     if prefix < 2 or prefix >= shape[2] or not torch.all(mask == expected):
         raise ValueError("Expected a frozen video prefix followed by fully generated video tokens.")
     return prefix
-
-
-def _phase_tokens(start, end, single):
-    return [i for i in range(start, end) if (i % 5 == 0) == single]
 
 
 class SmartH3ContinuationAnchor:
@@ -72,20 +61,10 @@ class SmartH3ContinuationAnchor:
         shapes = (target.shape, audio.shape)
         packed_length = target.numel() + audio.numel()
         process_in = model.get_model_object("latent_format").process_in
-        references = []
-        for single in (True, False):
-            generated = _phase_tokens(prefix, target.shape[2], single)
-            if not generated:
-                continue
-            root_indices = _phase_tokens(max(0, root.shape[2] - 12), root.shape[2], single)
-            reference = process_in(root[:, :, root_indices].float())
-            seam_index = _phase_tokens(0, prefix, single)[-1]
-            seam = process_in(target[:, :, seam_index:seam_index + 1].float())
-            dims = (2, 3, 4)
-            references.append((generated, reference.mean(dims, keepdim=True),
-                               reference.std(dims, unbiased=False, keepdim=True),
-                               _detail(reference).square().mean(dims, keepdim=True).sqrt(),
-                               seam.mean(dims, keepdim=True)))
+        start = max(0, root.shape[2] - correction.TAIL_ANCHOR_TOKENS)
+        root_stats = correction.compute_phase_stats(process_in(root[:, :, start:].float()), start)
+        tail_stats = correction.compute_carried_tail_stats(process_in(target[:, :, :prefix].float()))
+        root_cache, tail_cache = {}, {}
 
         def anchor(args):
             prediction = args["denoised"]
@@ -98,31 +77,23 @@ class SmartH3ContinuationAnchor:
                 if prediction.shape != (1, 1, packed_length):
                     raise ValueError("Sample the masked_latent output of this continuation anchor.")
                 video, sound = comfy.utils.unpack_latents(prediction, shapes)
-            corrected = video.clone()
-            options = args["model_options"].get("transformer_options", {})
-            schedule = options.get("sample_sigmas")
-            weight = strength
+            schedule = args["model_options"].get("transformer_options", {}).get("sample_sigmas")
+            progress = 0.0
             if schedule is not None and len(schedule) > 2:
-                step = (schedule[:-1] - args["sigma"].flatten()[0].to(schedule)).abs().argmin()
-                progress = step.to(video.device) / (len(schedule) - 2)
-                weight = strength * (1 - 2 * (progress - 0.75).clamp(0, 0.25))
-            for indices, mean, std, hf, seam in references:
-                current = video[:, :, indices].float()
-                token_mean = current.mean((3, 4), keepdim=True)
-                centered = current - token_mean
-                rms = centered.square().mean((2, 3, 4), keepdim=True).sqrt()
-                capped = centered * (std.to(video.device) / rms.clamp_min(1e-6)).clamp(max=1)
-                detail = _detail(capped)
-                energy = detail.square().mean((2, 3, 4), keepdim=True).sqrt()
-                damping = (1 - hf.to(video.device) / energy.clamp_min(1e-6)).clamp(min=0)
-                capped -= damping * (detail - detail.mean((3, 4), keepdim=True))
-                distance = (torch.tensor(indices, device=video.device) - prefix).view(1, 1, -1, 1, 1)
-                fade = ((distance + 1) / 5).clamp(max=1)
-                delta = fade * (capped - centered)
-                if mode == "full":
-                    goal = torch.lerp(seam.to(video.device), mean.to(video.device), (distance / 8).clamp(max=1))
-                    delta += goal - token_mean
-                corrected[:, :, indices] = (current + weight * delta).to(video.dtype)
+                sigma = args["sigma"].detach().float().flatten()[0]
+                step = (schedule[:-1].double() - sigma.to(schedule.device)).abs().argmin().item()
+                progress = step / (len(schedule) - 2)
+            mean_weight, detail_weight = correction._schedule_weights(strength, progress)
+            generated = correction._stabilize_video(
+                video[:, :, prefix:],
+                correction._stats_on_device(root_stats, video.device, root_cache),
+                abs_offset=prefix, strength=detail_weight, mean_strength=mean_weight,
+                match_mean=mode == "full", local_mean=True, same_shot=True,
+                tail_stats=correction._stats_on_device(tail_stats, video.device, tail_cache),
+                seam_feather=correction.SEAM_FEATHER_TOKENS, seam_ramp=correction.SEAM_RAMP_TOKENS,
+                phase1_std_headroom=correction.PHASE1_STD_HEADROOM,
+            )
+            corrected = torch.cat((video[:, :, :prefix], generated), dim=2)
             if nested:
                 return comfy.nested_tensor.NestedTensor((corrected, sound))
             return comfy.utils.pack_latents((corrected, sound))[0]

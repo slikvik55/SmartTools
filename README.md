@@ -64,7 +64,9 @@ the Smart streaming node only.
   Set a project name and render clip 1. It passes through with zero trim and
   saves to `output/h3_context/<project>/clip_00001.safetensors`. Increment
   `clip_number` after each accepted render. Later clips load the previous slot
-  for overlap and use clip 1 for anchoring. Choose `disabled` or strength 0
+  for overlap. `anchor_clip` selects the earlier saved clip used for colour and
+  texture (default 1). For example, if clip 5 establishes a new scene, keep
+  `anchor_clip = 5` from clip 6 onward. Choose `disabled` or strength 0
   for masking alone. Re-rendering the same number replaces that clip's saved slot.
 - **Continuation Anchor** reduces colour and texture drift during sampling. For
   clip 1, feed the starter latent into `masked_latent`. When the latent has
@@ -79,8 +81,11 @@ the Smart streaming node only.
   and corrects the generated video separately for H3's two token phases.
   Start with `full` at 0.70. Use `contrast_only` for deliberate lighting changes,
   or 0 strength to bypass. Start a new anchor when the shot changes.
-  This node applies the scene-anchor approach described by
-  [H3 Continuity Studio](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio).
+  Both continuation nodes use H3 Continuity Studio's same-shot math. At strength
+  0.70, mean and detail correction stay at 0.70 through 75% of sampling, then
+  taper separately to 0.595 and 0.35 at the final step. Four-frame tokens use
+  temporally smoothed channel means and have 15% contrast headroom.
+  [Pinned upstream implementation](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/97ef60de374eee5f9228b93e421b47ee289ff408/h3_continuity/protection.py)
 - **Stream AV Extensions to VHS:** decode clips one at a time and stream them
   into **ComfyUI-VideoHelperSuite** (`VHS_VideoCombine`), which is required only
   when executing this node. Supports generated starters or an existing video,
