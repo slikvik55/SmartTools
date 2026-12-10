@@ -27,6 +27,12 @@ from .llm_prompt_utils import parse_output_replacements, apply_output_replacemen
 
 logger = logging.getLogger(__name__)
 
+CLEAR_VRAM_INPUT = ("BOOLEAN", {
+    "default": False,
+    "tooltip": "Offload ComfyUI models and clear unused GPU memory before each LLM execution, "
+               "including cached local models and API requests on a shared GPU.",
+})
+
 _CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
 
 # Soft cap when max_video_frames=0 (use-all). Full VHS batches at 30fps easily
@@ -384,10 +390,11 @@ def _release_comfy_vram() -> None:
         import comfy.model_management as model_management
 
         model_management.unload_all_models()
+        gc.collect()
         model_management.soft_empty_cache()
     except Exception as e:
         logger.warning(
-            "SmartLLM: could not release Comfy-managed VRAM before loading the HF model "
+            "SmartLLM: could not release Comfy-managed VRAM before LLM execution "
             "(%s: %s).",
             type(e).__name__,
             e,
@@ -398,11 +405,15 @@ def _load_model(
     resolved_folder: str,
     attn_implementation: str = "sdpa",
     device_placement: str = "cuda",
+    *,
+    clear_vram_before_load: bool = False,
 ) -> tuple[Any, Any]:
     norm = _normalize_attn(attn_implementation)
     placement = _normalize_device_placement(device_placement)
     cache_key = (resolved_folder, norm, placement)
     if cache_key in _CACHE:
+        if clear_vram_before_load:
+            _release_comfy_vram()
         return _CACHE[cache_key]["model"], _CACHE[cache_key]["processor"]
 
     # Drop weights for any other model_folder so switching paths does not leave old models in VRAM.
@@ -798,6 +809,10 @@ class SmartLLM:
                 ),
             },
             "optional": {
+                "enabled": ("BOOLEAN", {"default": True, "label_on": "Enabled", "label_off": "Disabled"}),
+                "clear_vram_before_load": CLEAR_VRAM_INPUT,
+                # Updated by the frontend on re-enable to invalidate older cached generations.
+                "generation_revision": ("INT", {"default": 0, "min": 0, "max": 9007199254740991}),
                 "image": (
                     "IMAGE",
                     {"tooltip": "Optional. First image (batch index 0) for multimodal chat."},
@@ -857,8 +872,15 @@ class SmartLLM:
         prompt_folder: str = "",
         prompt_file: str = "None",
         find_replace: str = "",
+        enabled: bool = True,
+        generation_revision: int = 0,
+        clear_vram_before_load: bool = False,
     ):
+        if not enabled:
+            return "disabled"
         return (
+            generation_revision,
+            clear_vram_before_load,
             model_folder,
             system_prompt,
             prompt,
@@ -896,7 +918,12 @@ class SmartLLM:
         prompt_folder: str = "",
         prompt_file: str = "None",
         find_replace: str = "",
+        enabled: bool = True,
+        generation_revision: int = 0,
+        clear_vram_before_load: bool = False,
     ):
+        if not enabled:
+            return (None,)
         replacement_pairs = parse_output_replacements(find_replace, "SmartLLM")
         if int(max_tokens) < 0:
             raise ValueError("SmartLLM: max_tokens must be zero or positive.")
@@ -926,13 +953,15 @@ class SmartLLM:
         cache_key = None
         _throw_if_interrupted()
         if backend == "API":
+            if clear_vram_before_load:
+                _release_comfy_vram()
             root, remote_model = h3_api.resolve_model(api_url, api_key, "" if api_model == "(Auto)" else api_model)
         elif backend == "Local model":
             resolved = _validate_model_folder(model_folder)
             attn_norm = _normalize_attn(attn_implementation)
             placement = _normalize_device_placement(device_placement)
             cache_key = (resolved, attn_norm, placement)
-            model, processor = _load_model(resolved, attn_norm, placement)
+            model, processor = _load_model(resolved, attn_norm, placement, clear_vram_before_load=clear_vram_before_load)
         else:
             raise ValueError("SmartLLM: unknown backend.")
         try:

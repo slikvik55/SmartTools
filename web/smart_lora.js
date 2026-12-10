@@ -1099,6 +1099,18 @@ app.registerExtension({
             fitNode(node);
         };
 
+        const onExecuted = nodeType.prototype.onExecuted;
+        nodeType.prototype.onExecuted = function (message) {
+            onExecuted?.apply(this, arguments);
+            const text = message?.prompt_text?.[0];
+            if (typeof text === "string" && this._promptText) {
+                this._promptText.value = text;
+                this.properties.prompt_text = text;
+                this.graph?.change();
+                this.setDirtyCanvas(true, true);
+            }
+        };
+
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function (info) {
             onConfigure?.apply(this, arguments);

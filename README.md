@@ -269,8 +269,10 @@ Applies two **independent** lists of **model-only** LoRAs in one node: **high** 
 |--------|--------|
 | `model_high` (in/out) | Optional. High-noise diffusion model; **high** LoRAs are applied to it. If left unconnected, the output is `None`. |
 | `model_low` (in/out) | Optional. Low-noise diffusion model; **low** LoRAs are applied to it. If left unconnected, the output is `None`. |
-| `prompt` (in) | Optional string from another node; if connected it is prepended to the prompt text with a line break. |
-| `prompt` (out) | Combined prompt: optional `prompt` input, line break, then `prompt_text`. |
+| `prompt` (in) | Incoming text replaces the editable prompt box. A blank, disconnected, or disabled input keeps the current text. |
+| `prompt` (out) | The current prompt box contents, including line breaks. |
+
+Both **Smart LLM** and **Smart H3 LLM** start enabled. Run once with the LLM connected to Smart Lora, then disable the LLM to reuse or edit the generated prompt in Smart Lora. Re-enable it to generate a fresh prompt on the next run.
 
 **LoRA lists (custom UI):** Use **Add Lora (High)** / **Add Lora (Low)** to add rows to each group. Each row has:
 
@@ -315,6 +317,7 @@ Works with any checkpoint those Auto classes load — for example **Qwen3-VL** (
 | `attn_implementation` | Transformers attention: **`sdpa`** (default), **`eager`**, or **`flash_attention_2`** (requires `flash-attn` + CUDA; falls back to SDPA with a warning if unavailable). |
 | `device_placement` | **`cuda`** (default) frees Comfy-cached models and forces the complete HF model onto GPU, avoiding unpredictable CPU offload. **`auto`** lets Accelerate split/offload the model when VRAM is insufficient, which can make token generation dramatically slower. |
 | `enable_thinking` | Enables reasoning in chat templates that support it. Default **OFF** for direct responses; reasoning can consume the full token budget before the final answer. |
+| `clear_vram_before_load` | Off by default. Offloads ComfyUI models and releases unused GPU memory before each LLM execution, including local model reuse and API requests. Enable this when your video model and LLM share a GPU. A fresh local model load already performs this cleanup automatically. |
 | `unload_model` | Unload after generation, including cleanup after failure. Local mode releases its cached model. API mode uses Unsloth's status and unload endpoints to target the actual resident checkpoint and verify it is gone. Other API servers require this setting **OFF**. |
 | `image` | Optional. First batch frame as RGB PIL inside the HF processor. |
 | `image_2` | Optional. Second batch frame, after `image`, passed as PIL to the processor. |
@@ -342,6 +345,7 @@ Uses either the same local Hugging Face model cache as Smart LLM or an OpenAI-co
 | `api_url` | Server base URL, e.g. `http://localhost:8888/v1`; use the URL shown by your server. |
 | `api_model` | Click **Fetch API models**, then select a model in this dropdown. **(Auto)** selects the server's only available model. |
 | `api_key` | Bearer key, or `env:UNSLOTH_API_KEY` to read it from the ComfyUI server environment without saving the key in the workflow. |
+| `clear_vram_before_load` | Off by default. Offloads ComfyUI models and releases unused GPU memory before each LLM execution, including local model reuse and API requests. Enable this when your video model and LLM share a GPU. A fresh local model load already performs this cleanup automatically. |
 | `unload_model` | After all analysis, generation, and repair passes, unload the local model or call Unsloth's `POST /api/inference/unload` for the selected API model using the same Bearer key. API unloading requires Unsloth model-control permission; it is not part of the OpenAI standard. The node reads `/api/inference/status` to map the public model ID to its resident checkpoint, then verifies that checkpoint is absent after unloading. This avoids Unsloth reporting success when a public repository ID does not match a locally loaded GGUF path. Ambiguous variants, unavailable status, and models that remain resident produce errors; no active server generations are forcibly cancelled. |
 | `prompt_folder` / `prompt_file` | Enter a local folder to populate the selector with its `.md` files (case insensitive, no subfolders). Choose **None** to omit extra guidance. The selected UTF-8 file is appended to the built-in system prompt in every pass, and edits invalidate the node cache. Use **Refresh Markdown files** after adding/removing files. |
 | `skill` | **base** for T2VA/I2VA/FL2VA/L2VA, or **ref2VA** for full-reference six-section output. |

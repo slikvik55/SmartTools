@@ -50,8 +50,8 @@ class SmartLora:
                     {
                         "forceInput": True,
                         "tooltip": (
-                            "Optional string from another node. If connected, "
-                            "prepended to prompt text with a line break."
+                            "Incoming text replaces the prompt box. "
+                            "An empty or disconnected input keeps the current text."
                         ),
                     },
                 ),
@@ -60,10 +60,8 @@ class SmartLora:
                     {
                         "multiline": True,
                         "default": "",
-                        "tooltip": (
-                            "Optional multiline text for the prompt output; "
-                            "empty if unset."
-                        ),
+                        "dynamicPrompts": False,
+                        "tooltip": "Editable text sent to the prompt output.",
                     },
                 ),
                 # Exposed only so the frontend can read the available LoRA list
@@ -89,7 +87,7 @@ class SmartLora:
     OUTPUT_TOOLTIPS = (
         "High model with all enabled high LoRAs applied in order.",
         "Low model with all enabled low LoRAs applied in order.",
-        "Combined prompt: optional prompt input (if any), line break, optional prompt text.",
+        "Current contents of the prompt box.",
     )
     FUNCTION = "apply_loras"
 
@@ -150,13 +148,6 @@ class SmartLora:
                 ) from e
         return self._lora_cache[path]
 
-    def _merge_prompt(self, prompt_input, prompt_text):
-        box = "" if prompt_text is None else str(prompt_text)
-        if prompt_input is not None and str(prompt_input).strip():
-            head = str(prompt_input).rstrip()
-            return head + "\n" + box
-        return box
-
     def _apply(self, model, entries):
         if model is None:
             return None
@@ -205,9 +196,9 @@ class SmartLora:
 
         out_high = self._apply(model_high, high_entries)
         out_low = self._apply(model_low, low_entries)
-        out_prompt = self._merge_prompt(prompt, prompt_text)
-
-        return (out_high, out_low, out_prompt)
+        if prompt and prompt.strip():
+            return {"ui": {"prompt_text": [prompt]}, "result": (out_high, out_low, prompt)}
+        return (out_high, out_low, prompt_text or "")
 
 
 @PromptServer.instance.routes.get("/smart_tools/smart_lora/lora_info")

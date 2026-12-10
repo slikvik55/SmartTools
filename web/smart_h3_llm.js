@@ -11,6 +11,25 @@ app.registerExtension({
         const created = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const result = created?.apply(this, arguments);
+            const enabled = this.widgets?.find(w => w.name === "enabled");
+            const generationRevision = this.widgets?.find(w => w.name === "generation_revision");
+            if (enabled && generationRevision) {
+                generationRevision.type = "hidden";
+                generationRevision.computeSize = () => [0, -4];
+                this.widgets.splice(this.widgets.indexOf(enabled), 1);
+                this.widgets.unshift(enabled);
+                const changed = enabled.callback;
+                enabled.callback = (...args) => {
+                    changed?.apply(enabled, args);
+                    if (args[0]) generationRevision.value = Math.max(Date.now(), generationRevision.value + 1);
+                };
+            }
+            const clearVram = this.widgets?.find(w => w.name === "clear_vram_before_load");
+            const unload = this.widgets?.find(w => w.name === "unload_model");
+            if (clearVram && unload) {
+                this.widgets.splice(this.widgets.indexOf(clearVram), 1);
+                this.widgets.splice(this.widgets.indexOf(unload), 0, clearVram);
+            }
             const apiModel = this.widgets?.find(w => w.name === "api_model");
             const apiUrl = this.widgets?.find(w => w.name === "api_url");
             const apiKey = this.widgets?.find(w => w.name === "api_key");
@@ -147,7 +166,7 @@ app.registerExtension({
                     ? info[savedNamesKey]
                     : !isH3 ? smartLLMNames
                     : ["base", "ref2VA"].includes(values[1]) ? originalNames : apiNames;
-                const defaults = { backend: "Local model", api_url: "http://localhost:8888/v1",
+                const defaults = { enabled: true, generation_revision: 0, clear_vram_before_load: false, backend: "Local model", api_url: "http://localhost:8888/v1",
                     api_model: "", api_key: "", prompt_folder: "", prompt_file: "None", find_replace: "" };
                 for (const widget of this.widgets || []) {
                     const index = legacyNames.indexOf(widget.name);

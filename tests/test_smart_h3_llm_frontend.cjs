@@ -32,7 +32,7 @@ async function main() {
         "attn_implementation", "unload_model", "device_placement", "enable_thinking"];
     class Node {
         constructor() {
-            this.widgets = [...names.filter(name => name !== "prompt"), "find_replace", "prompt"]
+            this.widgets = ["enabled", "clear_vram_before_load", "generation_revision", ...names.filter(name => name !== "prompt"), "find_replace", "prompt"]
                 .map(name => name === "api_model"
                     ? { name, value: "(Auto)", options: { values: ["(Auto)"] } }
                     : { name, value: "", options: {} });
@@ -58,6 +58,14 @@ async function main() {
     assert.equal(widget("backend").value, "Local model");
     assert.equal(widget("find_replace").value, "");
     assert.equal(node.widgets.at(-1).name, "prompt");
+    assert.equal(widget("enabled").value, true);
+    assert.equal(widget("clear_vram_before_load").value, false);
+    assert.equal(node.widgets.indexOf(widget("clear_vram_before_load")) + 1, node.widgets.indexOf(widget("unload_model")));
+    widget("clear_vram_before_load").value = true;
+    assert.equal(widget("generation_revision").value, 0);
+    widget("enabled").callback(true);
+    assert(widget("generation_revision").value > 0);
+    widget("enabled").value = false;
     widget("find_replace").value = "{test1},{hello}";
     const saved = { widgets_values: node.widgets.map(w => w.options.serialize === false ? null : w.value) };
     node.onSerialize(saved);
@@ -65,6 +73,8 @@ async function main() {
     restored.onConfigure(saved);
     assert.equal(restored.widgets.find(w => w.name === "find_replace").value, "{test1},{hello}");
     assert.equal(restored.widgets.find(w => w.name === "prompt").value, "my prompt");
+    assert.equal(restored.widgets.find(w => w.name === "enabled").value, false);
+    assert.equal(restored.widgets.find(w => w.name === "clear_vram_before_load").value, true);
     assert.equal(restored.widgets.at(-1).name, "prompt");
     widget("prompt_folder").value = "C:/my guides";
     await widget("prompt_folder").callback("C:/my guides");
@@ -106,7 +116,7 @@ async function main() {
     assert.equal(widget("Fetch API models").options.serialize, false);
     class SmartNode {
         constructor() {
-            this.widgets = ["model_folder", "backend", "api_url", "api_model", "api_key",
+            this.widgets = ["enabled", "clear_vram_before_load", "generation_revision", "model_folder", "backend", "api_url", "api_model", "api_key",
                 "prompt_folder", "prompt_file", "system_prompt", "max_tokens", "attn_implementation",
                 "unload_model", "device_placement", "enable_thinking", "find_replace", "prompt"]
                 .map(name => ({ name, value: "", options: {} }));

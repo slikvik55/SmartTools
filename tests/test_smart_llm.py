@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,7 +8,7 @@ from unittest import mock
 
 import torch
 
-from test_smart_h3_llm import llm
+from test_smart_h3_llm import _load, h3, llm
 
 
 def inputs(**overrides):
@@ -17,6 +18,56 @@ def inputs(**overrides):
 
 
 class SmartLLMTests(unittest.TestCase):
+    def test_clear_vram_before_reusing_local_llm(self):
+        key = ("model", "sdpa", "cuda")
+        cached = {"model": object(), "processor": object()}
+        with (mock.patch.dict(llm._CACHE, {key: cached}, clear=True),
+              mock.patch.object(llm, "_release_comfy_vram") as release):
+            self.assertEqual(llm._load_model(*key), (cached["model"], cached["processor"]))
+            release.assert_not_called()
+            self.assertEqual(llm._load_model(*key, clear_vram_before_load=True),
+                             (cached["model"], cached["processor"]))
+            release.assert_called_once_with()
+
+    def test_clear_vram_before_api_model_resolution(self):
+        for module, node in ((llm, llm.SmartLLM), (h3, h3.SmartH3LLM)):
+            args = {name: spec[1]["default"] for name, spec in node.INPUT_TYPES()["required"].items()}
+            args.update(backend="API", clear_vram_before_load=True)
+            with (self.subTest(node=node.DISPLAY_NAME),
+                  mock.patch.object(module, "_release_comfy_vram") as release,
+                  mock.patch.object(module.h3_api, "resolve_model") as resolve):
+                node().run(**args, enabled=False)
+                release.assert_not_called()
+                resolve.assert_not_called()
+                def resolve_after_cleanup(*args):
+                    release.assert_called_once_with()
+                    raise RuntimeError("stop after model resolution")
+                resolve.side_effect = resolve_after_cleanup
+                with self.assertRaisesRegex(RuntimeError, "stop after model resolution"):
+                    node().run(**args)
+
+    def test_disable_edit_and_regenerate(self):
+        stubs = {name: mock.MagicMock() for name in
+                 ("comfy", "comfy.sd", "comfy.utils", "folder_paths", "server")}
+        with mock.patch.dict(sys.modules, stubs):
+            lora = _load("SmartLora").SmartLora()
+
+        generated = "  First shot.\nSecond shot.  "
+        received = lora.apply_loras(prompt=generated, prompt_text="old draft")
+        self.assertEqual(received["result"][2], generated)
+        self.assertEqual(received["ui"]["prompt_text"], [generated])
+
+        for node in (llm.SmartLLM, h3.SmartH3LLM):
+            with self.subTest(node=node.DISPLAY_NAME):
+                args = {name: spec[1]["default"] for name, spec in node.INPUT_TYPES()["required"].items()}
+                self.assertNotEqual(node.IS_CHANGED(**args), node.IS_CHANGED(**args, generation_revision=1))
+                args.update(enabled=False, prompt_file="missing.md", find_replace="invalid")
+                self.assertEqual(node.IS_CHANGED(**args), "disabled")
+                outputs = node().run(**args)
+                self.assertEqual(outputs, (None,) * len(node.RETURN_TYPES))
+                for edit in (generated, "Edited\nshot.", ""):
+                    self.assertEqual(lora.apply_loras(prompt=outputs[0], prompt_text=edit)[2], edit)
+
     def test_api_media_markdown_replacements_and_cleanup(self):
         events = []
         def generate(*args, **kwargs):

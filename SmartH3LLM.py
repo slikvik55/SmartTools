@@ -10,6 +10,8 @@ from typing import Any
 import torch
 
 from .SmartLLM import (
+    CLEAR_VRAM_INPUT,
+    _release_comfy_vram,
     _audio_cache_key,
     _comfy_batch_to_pils,
     _comfy_image_to_pil,
@@ -795,6 +797,10 @@ class SmartH3LLM:
                 ),
             },
             "optional": {
+                "enabled": ("BOOLEAN", {"default": True, "label_on": "Enabled", "label_off": "Disabled"}),
+                "clear_vram_before_load": CLEAR_VRAM_INPUT,
+                # Updated by the frontend on re-enable to invalidate older cached generations.
+                "generation_revision": ("INT", {"default": 0, "min": 0, "max": 9007199254740991}),
                 "image_1": ("IMAGE",),
                 "image_2": ("IMAGE",),
                 "image_3": ("IMAGE",),
@@ -856,8 +862,15 @@ class SmartH3LLM:
         prompt_folder: str = "",
         prompt_file: str = "None",
         find_replace: str = "",
+        enabled: bool = True,
+        generation_revision: int = 0,
+        clear_vram_before_load: bool = False,
     ):
+        if not enabled:
+            return "disabled"
         return (
+            generation_revision,
+            clear_vram_before_load,
             model_folder,
             skill,
             base_workflow,
@@ -918,7 +931,12 @@ class SmartH3LLM:
         prompt_folder: str = "",
         prompt_file: str = "None",
         find_replace: str = "",
+        enabled: bool = True,
+        generation_revision: int = 0,
+        clear_vram_before_load: bool = False,
     ):
+        if not enabled:
+            return (None, None)
         replacement_pairs = _parse_output_replacements(find_replace)
         skill = "ref2VA" if skill == "ref2VA" else "base"
         workflow = base_workflow if base_workflow in _BASE_WORKFLOWS else "T2VA"
@@ -983,6 +1001,8 @@ class SmartH3LLM:
         cache_key = None
         _throw_if_interrupted()
         if backend == "API":
+            if clear_vram_before_load:
+                _release_comfy_vram()
             root, remote_model = h3_api.resolve_model(api_url, api_key, "" if api_model == "(Auto)" else api_model)
             def generate(**kwargs):
                 _throw_if_interrupted()
@@ -994,7 +1014,7 @@ class SmartH3LLM:
             attn_norm = _normalize_attn(attn_implementation)
             placement = _normalize_device_placement(device_placement)
             cache_key = (resolved, attn_norm, placement)
-            model, processor = _load_model(resolved, attn_norm, placement)
+            model, processor = _load_model(resolved, attn_norm, placement, clear_vram_before_load=clear_vram_before_load)
             def generate(**kwargs):
                 return _generate_text(model, processor, **kwargs)
         else:
