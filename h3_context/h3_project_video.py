@@ -1,0 +1,120 @@
+"""Stream the accepted H3 clip slots of a project to a single video."""
+
+import re
+from pathlib import Path
+
+from safetensors import safe_open
+
+from . import h3_mc_streaming as stream
+from .h3_project_continuation import PROJECT_NAME, _project_prefix, _slot_path
+
+
+def _project_clips(project_name):
+    folder = _slot_path(_project_prefix(project_name), 1).parent
+    paths = sorted(path for path in folder.glob("clip_*.safetensors")
+                   if re.fullmatch(r"clip_[0-9]{5}\.safetensors", path.name) and path.is_file())
+    if not paths:
+        raise FileNotFoundError(f"No numbered H3 clips in {folder}. Save a project clip first.")
+    return paths
+
+
+def _stamp(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+class SmartH3CombineLatentsToVideo:
+    CATEGORY = "slikvik/H3"
+    FUNCTION = "combine"
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("video_path",)
+    OUTPUT_NODE = True
+    HAS_INTERMEDIATE_OUTPUT = True
+    DESCRIPTION = "Decode the project's numbered H3 clips in order and save one video with audio."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        legacy = stream.SmartH3StreamAVExtensionsToVHS.INPUT_TYPES()
+        required = {key: ("VAE", {"lazy": True}) for key in ("video_vae", "audio_vae")}
+        required["project_name"] = PROJECT_NAME
+        for key in ("context_frames", "video_overlap_frames"):
+            required[key] = legacy["required"][key]
+        required.update(stream._encoding_inputs("video/combined", True))
+        optional = {key: legacy["optional"][key] for key in ("colour_anchor", "colour_strength")}
+        optional["enabled"] = ("BOOLEAN", {"default": True, "tooltip": "Enable on the final pass to combine the saved project clips."})
+        optional["saved_latent_path"] = ("STRING", {"forceInput": True, "tooltip": "Connect Save Latent's latent_path to wait for the current clip to finish saving."})
+        return {"required": required, "optional": optional, "hidden": legacy["hidden"]}
+
+    def check_lazy_status(self, video_vae, audio_vae, enabled=True, **kwargs):
+        if not enabled:
+            return []
+        return [key for key, value in (("video_vae", video_vae), ("audio_vae", audio_vae)) if value is None]
+
+    @classmethod
+    def IS_CHANGED(cls, project_name, enabled=True, **kwargs):
+        if enabled is False:
+            return False
+        if project_name is None:
+            return float("nan")
+        try:
+            return tuple((path.name, _stamp(path)) for path in _project_clips(project_name))
+        except OSError:
+            return float("nan")
+
+    def combine(self, video_vae, audio_vae, project_name, context_frames=39, video_overlap_frames=39,
+                filename_prefix="video/combined", pix_fmt="yuv420p", crf=19, save_metadata=False,
+                trim_to_audio=True, save_output=True, colour_anchor=False, colour_strength=1.0,
+                prompt=None, extra_pnginfo=None, unique_id=None, enabled=True, saved_latent_path=None):
+        if not enabled:
+            return {"ui": {"images": [], "animated": (), "gifs": []}, "result": ("",)}
+        paths = _project_clips(project_name)
+        if saved_latent_path is not None and Path(saved_latent_path).resolve() not in {path.resolve() for path in paths}:
+            raise ValueError(f"Saved latent {saved_latent_path!r} is outside the numbered clip slots for project {project_name!r}.")
+        stamps = [_stamp(path) for path in paths]
+        raw = []
+        resolution = None
+        for path in paths:
+            with safe_open(str(path), framework="pt", device="cpu") as file:
+                if not {"audio", "video"}.issubset(file.keys()):
+                    raise ValueError(f"{path} is missing an H3 video or audio latent.")
+                shape = file.get_slice("video").get_shape()
+                if len(shape) not in (4, 5) or (resolution and shape[-2:] != resolution):
+                    raise ValueError(f"Incompatible video latent shape {shape} in {path}.")
+                resolution = shape[-2:]
+                raw.append(stream._pixel_frames(shape[-3]))
+
+        def read(index, key):
+            path = paths[index]
+            with safe_open(str(path), framework="pt", device="cpu") as file:
+                if _stamp(path) != stamps[index]:
+                    raise RuntimeError(f"{path} changed during assembly. Queue the combine again.")
+                tensor = file.get_tensor(key)
+                rank = 5 if key == "video" else 4
+                if tensor.ndim == rank - 1:
+                    tensor = tensor.unsqueeze(0)
+                if tensor.ndim != rank:
+                    raise ValueError(f"Invalid {key} latent shape in {path}.")
+                return tensor
+
+        contexts = [0] + [stream._snap_av_context_length(context_frames, previous, current)
+                          for previous, current in zip(raw, raw[1:])]
+        audio = stream._assemble_av_audio(
+            audio_vae, "generated", raw[0], read(0, "audio"), None,
+            ((None, read(i, "audio")) for i in range(1, len(paths))), raw[1:], contexts[1:])
+
+        def frames():
+            videos = (read(i, "video") for i in range(len(paths)))
+            decoded = stream._generated_frame_generator(
+                video_vae, videos, raw, contexts, video_overlap_frames, "Smart Combine Latents To Video")
+            if colour_anchor:
+                return stream.SeamColourCorrector(
+                    stream.join_positions(raw, contexts),
+                    overlaps=stream._seam_overlaps(raw, contexts, video_overlap_frames)[1:],
+                    strength=colour_strength).stream(decoded)
+            return decoded
+
+        result = stream._encode_stream(
+            stream._OneShotFrameSequence(sum(raw) - sum(contexts), frames), audio, filename_prefix,
+            pix_fmt, crf, save_metadata, trim_to_audio, save_output, prompt, extra_pnginfo, unique_id)
+        result["result"] = (result["result"][0][1][-1],)
+        return result

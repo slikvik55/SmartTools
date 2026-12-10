@@ -32,6 +32,7 @@ LatentAnchor and the original Motion Context packs are not required.
 | Smart H3 Generated AV Masked Context | `SmartH3GeneratedAVMaskedContext` |
 | Smart H3 Continuation Anchor | `SmartH3ContinuationAnchor` |
 | Smart H3 Project Continuation | `SmartH3ProjectContinuation` |
+| Smart Combine Latents To Video | `SmartH3CombineLatentsToVideo` |
 | Smart H3 Stream AV Extensions to VHS | `SmartH3StreamAVExtensionsToVHS` |
 
 These IDs differ from the original `MiniMaxH3…` IDs, so both versions can coexist
@@ -86,9 +87,18 @@ the Smart streaming node only.
   taper separately to 0.595 and 0.35 at the final step. Four-frame tokens use
   temporally smoothed channel means and have 15% contrast headroom.
   [Pinned upstream implementation](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/97ef60de374eee5f9228b93e421b47ee289ff408/h3_continuity/protection.py)
-- **Stream AV Extensions to VHS:** decode clips one at a time and stream them
-  into **ComfyUI-VideoHelperSuite** (`VHS_VideoCombine`), which is required only
-  when executing this node. Supports generated starters or an existing video,
+- **Smart Combine Latents To Video** reads the same `project_name` as Project
+  Continuation. Connect the H3 video and audio VAEs. To finish in the same pass
+  as the last clip, connect Save Latent's `latent_path` to `saved_latent_path`.
+  Leave `enabled` off during continuation, then turn it on before queuing the
+  final clip. The connection makes the combine wait for the save to finish.
+  For previously saved clips, leave the path socket disconnected and enable the node.
+  It combines every `clip_NNNNN.safetensors` slot in numeric order under
+  `output/h3_context/<project_name>/`, skipping gaps and auto-numbered attempts.
+  A single clip also works. Set `context_frames` to the context length used for
+  generation. The node previews the 24 fps video and returns its file path.
+- **Stream AV Extensions to VHS** retains its workflow ID and sockets. Both nodes
+  use the SmartTools FFmpeg encoder and work without VideoHelperSuite. The socket-based node supports generated starters or an existing video,
   1–64 extension sockets via **Update inputs**, seam blending, and optional colour
   correction. This Smart version is an output node and needs no separate final
   stream sink. Connect `preview_gate` when clip previews must finish first.

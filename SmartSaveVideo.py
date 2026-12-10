@@ -318,7 +318,7 @@ def encode_video(
         raise ValueError("SmartSaveVideo: no frames to encode.")
 
     ffmpeg_path = _resolve_ffmpeg()
-    num_frames = int(images.shape[0])
+    num_frames = len(images)
     first_image = images[0]
     has_alpha = first_image.shape[-1] == 4
     format_kwargs = dict(format_kwargs)
@@ -358,7 +358,7 @@ def encode_video(
     loop_args = (
         ["-vf", f"loop=loop={int(loop_count)}:size={num_frames}"] if int(loop_count) > 0 else []
     )
-    input_depth = video_format.get("input_color_depth", "8bit")
+    input_depth = format_kwargs.get("input_color_depth", video_format.get("input_color_depth", "8bit"))
     if isinstance(input_depth, list):
         input_depth = format_kwargs.get("input_color_depth", input_depth[0])
     if input_depth == "16bit":

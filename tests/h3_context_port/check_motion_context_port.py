@@ -7,6 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(ROOT))
 sys.path.insert(0, os.path.join(ROOT, "tests", "h3_context_port"))
 import _comfy_stubs  # noqa: E402,F401
+from unittest import mock
 import torch
 
 OUT = _comfy_stubs.OUT
@@ -33,7 +34,7 @@ def test_registered_with_distinct_ids():
     assert set(pkg.NODE_CLASS_MAPPINGS) == set(pkg.NODE_DISPLAY_NAME_MAPPINGS)
     for key, cls in pkg.NODE_CLASS_MAPPINGS.items():
         assert key.startswith("SmartH3") and cls.__name__ == key
-        assert pkg.NODE_DISPLAY_NAME_MAPPINGS[key].startswith("Smart H3 ")
+        assert pkg.NODE_DISPLAY_NAME_MAPPINGS[key].startswith("Smart ")
         assert cls.CATEGORY == "slikvik/H3"
     assert stream.SmartH3StreamAVExtensionsToVHS.OUTPUT_NODE is True
 
@@ -130,22 +131,6 @@ def test_pack_registration_preserves_existing_nodes_and_original_ids():
     merged = {**originals, **full_pack.NODE_CLASS_MAPPINGS}
     assert len(merged) == len(originals) + len(full_pack.NODE_CLASS_MAPPINGS)
     assert all(merged[key] is cls for key, cls in originals.items())
-
-
-def test_vhs_dependency_is_resolved_only_when_streaming():
-    mappings = sys.modules["nodes"].NODE_CLASS_MAPPINGS
-    saved = mappings.pop("VHS_VideoCombine", None)
-    try:
-        assert stream.SmartH3StreamAVExtensionsToVHS.INPUT_TYPES()
-        try:
-            stream._resolve_vhs_video_combine()
-        except RuntimeError as error:
-            assert "ComfyUI-VideoHelperSuite" in str(error)
-        else:
-            raise AssertionError("Missing VHS must raise a useful error at execution time")
-    finally:
-        if saved is not None:
-            mappings["VHS_VideoCombine"] = saved
 
 
 def test_save_load_roundtrip_and_names():
@@ -316,22 +301,20 @@ class _AudioVAE:
     def decode(self, a):
         return torch.tanh(a[0, :2, 0].repeat_interleave(1200, -1).T).unsqueeze(0)
 
-class _FakeVHS:
-    last = {}
-    def combine_video(self, images=None, audio=None, **kw):
-        _FakeVHS.last = {"frames": torch.stack([torch.as_tensor(f) for f in images]), "audio": audio, "kw": kw}
-        return {"ui": {"gifs": [{"filename": "x.mp4", "type": "output", "subfolder": ""}]},
-                "result": ((True, ["x.mp4"]),)}
+def capture_stream(frames, audio, *args, **kwargs):
+    capture_stream.last = {"frames": torch.stack(list(frames)), "audio": audio}
+    return {"ui": {"animated": (True,)}, "result": ((True, ["x.mp4"]),)}
 
+
+@mock.patch.object(stream, "_encode_stream", capture_stream)
 def _stream(overlap):
-    sys.modules["nodes"].NODE_CLASS_MAPPINGS["VHS_VideoCombine"] = _FakeVHS
     torch.manual_seed(5)
     starter, exts = clip(), [clip() for _ in range(3)]
     kw = {"extension_%d" % (i + 1): e for i, e in enumerate(exts)}
     out = stream.SmartH3StreamAVExtensionsToVHS().stream_to_vhs(
         _VideoVAE(), _AudioVAE(), start_mode="generated", input_count=6, context_frames=39,
         video_overlap_frames=overlap, starter_latent=starter, **kw)
-    return out, dict(_FakeVHS.last)
+    return out, dict(capture_stream.last)
 
 def test_stream_timeline_audio_and_sink():
     global g
@@ -339,9 +322,43 @@ def test_stream_timeline_audio_and_sink():
     out, rec = _stream(39)
     assert rec["frames"].shape[0] == 124 + 3 * (124 - 39)       # 379 frames
     assert rec["audio"]["sample_rate"] == 48000 and rec["audio"]["waveform"].shape[-1] == 379 * 2000
-    assert rec["kw"]["frame_rate"] == 24 and out["ui"]["animated"] == (True,)
+    assert out["ui"]["animated"] == (True,)
     files = out["result"][0]
     assert files == (True, ["x.mp4"])
+
+@mock.patch.object(stream, "_encode_stream", capture_stream)
+def test_project_combines_saved_slots_in_order():
+    node = pkg.SmartH3CombineLatentsToVideo()
+    name = "Combine project"
+    prefix = f"h3_context/{name}/clip"
+    save = io.SmartH3MotionContextSaveLatent().save
+    first, last = clip(), clip()
+    save(last, prefix, 10)
+    save(clip(), prefix, 0)
+    result = node.combine(_VideoVAE(), _AudioVAE(), name)
+    assert result["result"] == ("x.mp4",)
+    assert capture_stream.last["frames"].shape[0] == 124
+    stamp = node.IS_CHANGED(name)
+    saved_path, = save(first, prefix, 1)
+    assert node.IS_CHANGED(name) != stamp
+    node.combine(_VideoVAE(), _AudioVAE(), name, saved_latent_path=saved_path)
+    project = capture_stream.last
+    stream.SmartH3StreamAVExtensionsToVHS().stream_to_vhs(
+        _VideoVAE(), _AudioVAE(), starter_latent=first, extension_1=last)
+    assert torch.equal(project["frames"], capture_stream.last["frames"])
+    assert torch.equal(project["audio"]["waveform"], capture_stream.last["audio"]["waveform"])
+
+
+def test_disabled_project_combine_skips_project_and_vaes():
+    node = pkg.SmartH3CombineLatentsToVideo()
+    assert node.check_lazy_status(None, None, enabled=False) == []
+    assert node.check_lazy_status(None, None) == ["video_vae", "audio_vae"]
+    assert node.IS_CHANGED("missing", enabled=False) is False
+    assert node.combine(None, None, "missing", enabled=False)["result"] == ("",)
+    socket = node.INPUT_TYPES()["optional"]["saved_latent_path"]
+    assert socket[0] == io.SmartH3MotionContextSaveLatent.RETURN_TYPES[0]
+    assert socket[1]["forceInput"] and not socket[1].get("lazy")
+
 
 def test_overlap_only_changes_the_seams():
     global g
@@ -400,20 +417,20 @@ def test_lazy_inputs_follow_the_dropdown():
         assert ex == ["source_frames", "source_audio"], (mode, ex)
     assert node.check_lazy_status(**base, starter_latent=None) == ["starter_latent"]     # default when absent
 
+@mock.patch.object(stream, "_encode_stream", capture_stream)
 def test_stream_runs_with_dropdown_value():
     global g
-    sys.modules["nodes"].NODE_CLASS_MAPPINGS["VHS_VideoCombine"] = _FakeVHS
     g = torch.Generator().manual_seed(9)
     starter, exts = clip(), [clip() for _ in range(2)]
     out = stream.SmartH3StreamAVExtensionsToVHS().stream_to_vhs(
         _VideoVAE(), _AudioVAE(), start_mode="start with T2V/I2V", input_count=6, context_frames=39,
         video_overlap_frames=5, starter_latent=starter, extension_1=exts[0], extension_2=exts[1])
-    assert _FakeVHS.last["frames"].shape[0] == 124 + 2 * 85
+    assert capture_stream.last["frames"].shape[0] == 124 + 2 * 85
 
 
+@mock.patch.object(stream, "_encode_stream", capture_stream)
 def test_colour_correction_in_stream_keeps_timeline_and_first_clip():
     global g
-    sys.modules["nodes"].NODE_CLASS_MAPPINGS["VHS_VideoCombine"] = _FakeVHS
     res = {}
     for on in (False, True):
         g = torch.Generator().manual_seed(9)
@@ -422,7 +439,7 @@ def test_colour_correction_in_stream_keeps_timeline_and_first_clip():
             _VideoVAE(), _AudioVAE(), start_mode="start with T2V/I2V", input_count=6, context_frames=39,
             video_overlap_frames=5, starter_latent=starter, extension_1=exts[0], extension_2=exts[1],
             colour_anchor=on, colour_strength=1.0)
-        res[on] = _FakeVHS.last
+        res[on] = capture_stream.last
     off, on = res[False]["frames"], res[True]["frames"]
     assert off.shape == on.shape                                         # same timeline
     assert torch.equal(off[:124], on[:124])                              # clip 1 is never changed

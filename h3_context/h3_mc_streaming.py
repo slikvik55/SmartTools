@@ -12,13 +12,14 @@
 # separate start-mode node; older string values are still accepted. An optional colour
 # correction (h3_stream_colour.py) measures each hop's colour drift at the joins and removes it
 # before frames reach Video Combine.
-# Requires ComfyUI-VideoHelperSuite (VHS_VideoCombine), as the original did.
 
 from __future__ import annotations
-import inspect
+import tempfile
+import os
+import folder_paths
 import re
 from datetime import datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import logging
 import torch
 from .h3_mc_core import (
@@ -39,62 +40,8 @@ def _rgb_gib(frames, height, width):
     return int(frames) * int(height) * int(width) * 3 * 4 / float(1024 ** 3)
 
 
-def _resolve_vhs_video_combine():
-    """Resolve VHS at execution time without making plugin import order fragile."""
-    try:
-        import nodes as comfy_nodes
-    except Exception as exc:  # pragma: no cover - only reachable in broken Comfy installs
-        raise RuntimeError(
-            "h3_streaming_vhs: could not import ComfyUI's nodes module"
-        ) from exc
-
-    cls = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {}).get("VHS_VideoCombine")
-    if cls is None:
-        raise RuntimeError(
-            "h3_streaming_vhs: VHS_VideoCombine is required. Install/enable "
-            "ComfyUI-VideoHelperSuite before using the streaming final output."
-        )
-
-    combine = getattr(cls, "combine_video", None)
-    if not callable(combine):
-        raise RuntimeError(
-            "h3_streaming_vhs: the installed VHS_VideoCombine node does not expose "
-            "the expected combine_video API. Update ComfyUI-VideoHelperSuite."
-        )
-
-    # Fail with a useful message instead of a long TypeError if an older VHS
-    # build is missing controls used by the direct-stream nodes. Future/wrapped
-    # implementations that accept **kwargs remain compatible.
-    try:
-        parameters = inspect.signature(combine).parameters
-    except (TypeError, ValueError):
-        parameters = {}
-    if parameters and not any(
-        p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
-    ):
-        expected = {
-            "frame_rate", "loop_count", "images", "filename_prefix", "format",
-            "pingpong", "save_output", "prompt", "extra_pnginfo", "audio",
-            "unique_id", "pix_fmt", "crf", "save_metadata", "trim_to_audio",
-        }
-        missing = sorted(expected.difference(parameters))
-        if missing:
-            raise RuntimeError(
-                "h3_streaming_vhs: the installed VideoHelperSuite is too old for "
-                "direct H3 streaming; VHS_VideoCombine.combine_video is missing: "
-                + ", ".join(missing)
-                + ". Update ComfyUI-VideoHelperSuite."
-            )
-    return cls
-
-
 class _OneShotFrameSequence:
-    """Sequence facade for VHS that primes once and then streams exactly once.
-
-    VHS currently asks for ``len(images)``, reads ``images[0]`` for output
-    dimensions/metadata, and then iterates the image source.  Priming the
-    generator in ``__getitem__(0)`` avoids decoding Clip 1 twice.
-    """
+    """Let the encoder probe dimensions and consume a single decode pass."""
 
     def __init__(self, frame_count, generator_factory):
         self._frame_count = int(frame_count)
@@ -223,7 +170,7 @@ def _generated_frame_generator(video_vae, videos, raw_frames, contexts, overlap,
                 segments = [decoded[ctx:]]
                 tail = None
 
-        next_hold = int(seam_ovs[i + 1]) if i + 1 < len(videos) else 0
+        next_hold = int(seam_ovs[i + 1]) if i + 1 < len(raw_frames) else 0
         new_tail = yield from _yield_segments_and_hold(segments, next_hold)
         tail = new_tail
         del decoded, segments, new_tail
@@ -414,7 +361,7 @@ def _assemble_av_audio(
     return {"waveform": audio_out, "sample_rate": audio_sr}
 
 
-def _vhs_h264_inputs(filename_default, trim_default):
+def _encoding_inputs(filename_default, trim_default):
     return {
         "filename_prefix": ("STRING", {"default": filename_default}),
         "pix_fmt": (["yuv420p", "yuv420p10le", "lossless_ffv1"], {"default": "yuv420p"}),
@@ -446,7 +393,7 @@ def _expand_output_prefix(prefix, now=None):
     return value
 
 
-def _run_vhs_h264(
+def _encode_stream(
     frames,
     audio,
     filename_prefix,
@@ -459,61 +406,47 @@ def _run_vhs_h264(
     extra_pnginfo,
     unique_id,
 ):
-    vhs_cls = _resolve_vhs_video_combine()
-    vhs = vhs_cls()
+    from ..SmartSaveVideo import encode_video
 
-    # IMPORTANT: final filename allocation belongs to VHS.  Do not construct a
-    # fixed output path in this module: VHS scans the destination directory and
-    # advances its numeric counter for repeated runs using the same prefix.
-    # Keeping that responsibility here would risk reintroducing the historical
-    # bug where each run overwrote the previous final video.
-    # Keep the existing H.264 path as the default. ``lossless_ffv1`` is a
-    # sentinel in the existing pix_fmt widget so old workflow widget ordering
-    # and serialized defaults remain unchanged. VHS's built-in FFV1 MKV format
-    # supplies its own codec defaults; rgb48le keeps our 3-channel H3 frames in
-    # 16-bit RGB without introducing an unnecessary alpha plane. FLAC is used
-    # for audio by that format.
-    lossless = str(pix_fmt) == "lossless_ffv1"
-    output_format = "video/ffv1-mkv" if lossless else "video/h264-mp4"
-    output_pix_fmt = "rgb48le" if lossless else str(pix_fmt)
+    prefix = _expand_output_prefix(filename_prefix)
+    root = Path(folder_paths.get_output_directory() if save_output else folder_paths.get_temp_directory())
+    destination = (root / prefix).parent.resolve()
+    if not destination.is_relative_to(root.resolve()):
+        raise ValueError("Output prefix must be inside the ComfyUI output folder.")
+    destination.mkdir(parents=True, exist_ok=True)
+    stem = Path(prefix).name
+    lossless = pix_fmt == "lossless_ffv1"
+    preset = "ffv1-mkv" if lossless else "h264-mp4"
+    # Encode privately so failed jobs leave no partial video and parallel jobs
+    # can safely publish to the same prefix.
+    with tempfile.TemporaryDirectory(dir=destination) as staging:
+        encoded, _ = encode_video(
+            images=frames, frame_rate=24, loop_count=0, filename_prefix="video",
+            format_name=preset, pingpong=False, output_dir=staging, audio=audio,
+            inc_audio=True, prompt=prompt, extra_pnginfo=extra_pnginfo,
+            pix_fmt="rgb48le" if lossless else pix_fmt, crf=int(crf),
+            input_color_depth="16bit" if lossless or pix_fmt == "yuv420p10le" else "8bit",
+            save_metadata=save_metadata, trim_to_audio=trim_to_audio,
+        )
+        counter = 1
+        while True:
+            path = destination / f"{stem}_{counter:05d}{Path(encoded).suffix}"
+            try:
+                path.touch(exist_ok=False)
+                break
+            except FileExistsError:
+                counter += 1
+        try:
+            os.replace(encoded, path)
+        except OSError:
+            path.unlink()
+            raise
 
-    result = vhs.combine_video(
-        frame_rate=24,
-        loop_count=0,
-        images=frames,
-        filename_prefix=_expand_output_prefix(filename_prefix),
-        format=output_format,
-        pingpong=False,
-        save_output=bool(save_output),
-        prompt=prompt,
-        extra_pnginfo=extra_pnginfo,
-        audio=audio,
-        unique_id=unique_id,
-        pix_fmt=output_pix_fmt,
-        crf=int(crf),
-        save_metadata=bool(save_metadata),
-        trim_to_audio=bool(trim_to_audio),
-    )
-
-    # VHS's own browser-side preview is only installed for nodes whose class
-    # name is literally VHS_VideoCombine.  These H3 streaming nodes call VHS
-    # internally, so preserve the normal VHS ``gifs`` UI payload and also expose
-    # the same saved MP4 through ComfyUI's native PreviewVideo representation
-    # (``images`` + ``animated``).  This restores a visible final video preview
-    # without materializing the final RGB movie as an IMAGE tensor.
-    if isinstance(result, dict):
-        ui_payload = result.setdefault("ui", {})
-        previews = ui_payload.get("gifs") or []
-        if previews:
-            preview = previews[0]
-            if all(key in preview for key in ("filename", "type")):
-                ui_payload["images"] = [{
-                    "filename": preview["filename"],
-                    "subfolder": preview.get("subfolder", ""),
-                    "type": preview["type"],
-                }]
-                ui_payload["animated"] = (True,)
-    return result
+    preview = {"filename": path.name, "subfolder": os.path.dirname(prefix),
+               "type": "output" if save_output else "temp"}
+    return {"ui": {"images": [preview], "animated": (True,),
+                   "gifs": [dict(preview, format="video/" + preset, frame_rate=24)]},
+            "result": ((bool(save_output), [str(path)]),)}
 
 
 START_T2V_I2V = "start with T2V/I2V"
@@ -531,7 +464,7 @@ def _normalize_start_mode(value):
 
 
 class SmartH3StreamAVExtensionsToVHS:
-    """Stream a modular AV Extension timeline directly into VHS video output.
+    """Stream a modular AV Extension timeline directly into FFmpeg video output.
 
     The frontend exposes a user-selected number of ``extension_N`` sockets.
     Backend support is deliberately wider than the shipped six-extension
@@ -571,7 +504,7 @@ class SmartH3StreamAVExtensionsToVHS:
             ),
             "crop": (["disabled", "center"], {"default": "disabled"}),
         }
-        required.update(_vhs_h264_inputs("video/masked_av_extension", True))
+        required.update(_encoding_inputs("video/masked_av_extension", True))
         optional = {
             "source_frames": ("IMAGE", {"lazy": True}),
             "source_audio": ("AUDIO", {"lazy": True}),
@@ -640,7 +573,7 @@ class SmartH3StreamAVExtensionsToVHS:
         "Modular low-RAM AV Extension final output. Set Input Count and click "
         "Update inputs to expose as many extension latent sockets as needed. "
         "Disconnected sockets are skipped. Clips are decoded one at a time and "
-        "streamed directly into VHS without materializing the full RGB movie."
+        "streamed directly into FFmpeg without materializing the full RGB movie."
     )
 
     @classmethod
@@ -848,7 +781,7 @@ class SmartH3StreamAVExtensionsToVHS:
         )
         _LOG.info(
             "h3_streaming_av: streaming %d frames from %s + %d connected extensions "
-            "(slots %s) into VHS; old final RGB buffer %.2f GiB is not allocated; "
+            "(slots %s) into FFmpeg; old final RGB buffer %.2f GiB is not allocated; "
             "max retained seam %d frames (%.2f GiB)",
             final_frames,
             mode,
@@ -858,7 +791,7 @@ class SmartH3StreamAVExtensionsToVHS:
             max_hold,
             _rgb_gib(max_hold, height, width),
         )
-        return _run_vhs_h264(
+        return _encode_stream(
             frames,
             audio,
             filename_prefix,

@@ -10,6 +10,9 @@ from .h3_mc_core import SmartH3GeneratedAVMaskedContext
 from .h3_mc_latent_io import SmartH3MotionContextLoadLatent
 
 
+PROJECT_NAME = ("STRING", {"default": "My Project", "tooltip": "Project folder under output/h3_context."})
+
+
 def _project_prefix(project_name):
     name = project_name.strip()
     if (not name or name.endswith(".") or PureWindowsPath(name).is_reserved()
@@ -49,7 +52,7 @@ class SmartH3ProjectContinuation:
         return {"required": {
             "model": ("MODEL",),
             "latent": mask["latent"],
-            "project_name": ("STRING", {"default": "My Project", "tooltip": "Project folder under output/h3_context."}),
+            "project_name": PROJECT_NAME,
             "clip_number": ("INT", {"default": 1, "min": 1, "max": 9999,
                                     "tooltip": "Clip you are rendering. Start at 1 and increment after each accepted clip."}),
             "context_length": mask["context_length"],
