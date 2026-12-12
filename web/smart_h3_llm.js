@@ -167,7 +167,7 @@ app.registerExtension({
                     : !isH3 ? smartLLMNames
                     : ["base", "ref2VA"].includes(values[1]) ? originalNames : apiNames;
                 const defaults = { enabled: true, generation_revision: 0, clear_vram_before_load: false, backend: "Local model", api_url: "http://localhost:8888/v1",
-                    api_model: "", api_key: "", prompt_folder: "", prompt_file: "None", find_replace: "" };
+                    api_model: "", api_key: "", prompt_folder: "", prompt_file: "None", find_replace: "", max_frames: 0 };
                 for (const widget of this.widgets || []) {
                     const index = legacyNames.indexOf(widget.name);
                     if (index >= 0 && index < values.length) widget.value = values[index];

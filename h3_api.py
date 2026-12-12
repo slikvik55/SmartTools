@@ -196,7 +196,7 @@ def generate(root, model, key, *, system_prompt, user_prompt, max_tokens,
     content = [_image_part(image) for image in (pil_images or [])]
     if pil_video:
         content.append({"type": "text", "text": (
-            f"Video 1 follows as {len(pil_video)} consecutive frames in input order. "
+            f"Video 1 follows as {len(pil_video)} frames in input order. "
             "The source frame rate is unknown; do not infer exact timestamps."
         )})
         content.extend(_image_part(frame) for frame in pil_video)

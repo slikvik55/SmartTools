@@ -240,28 +240,21 @@ function mouseAnnotated(event, [x, y], node) {
     return true;
 }
 
-function legalFrameCount(n, frames) {
-    if (!n || !frames) return n;
-    const div = Number(frames[0]) || 1;
-    const mod = Number(frames[1]) || 0;
-    let k = n - ((((n - mod) % div) + div) % div);
-    if (k > n) k -= div;
-    return Math.max(0, k);
+function h3FrameCount(count) {
+    const n = Math.max(5, count);
+    return n + (5 - n % 17 + 17) % 17;
 }
 
-function legalFrameCountUp(n, frames) {
-    if (!(n > 0) || !frames) return Math.max(0, n);
-    const div = Number(frames[0]) || 1;
-    const mod = Number(frames[1]) || 0;
-    if (div <= 0) return n;
-    n = Math.max(Math.round(Number(n)), mod);
-    return n + (((mod - (n % div)) % div) + div) % div;
+// Match the loader's Python round() for half frames and half pixels.
+function roundEven(value) {
+    const lower = Math.floor(value);
+    return value - lower === 0.5 ? lower + lower % 2 : Math.round(value);
 }
 
-function framesFromCapSeconds(seconds, fps, frames) {
-    if (!(seconds > 0) || !(fps > 0)) return 0;
-    const raw = Math.round(Number(fps) * Number(seconds));
-    return frames ? legalFrameCountUp(raw, frames) : raw;
+function aspectRatio(width, height) {
+    let a = width, b = height;
+    while (b) [a, b] = [b, a % b];
+    return (width / a) + ":" + (height / a);
 }
 
 function makeAnnotated(widget, { integer = false } = {}) {
@@ -377,21 +370,11 @@ async function uploadVideo(file) {
     return data.name || file.name;
 }
 
-const ANNOTATED_WIDGETS = new Set([
-    "force_rate",
-    "custom_width",
-    "custom_height",
-    "frame_load_cap",
-]);
-
 app.registerExtension({
     name: "SmartTools.SmartLoadVideo",
 
     getCustomWidgets() {
         return {
-            SLVFLOAT(node, inputName, inputData) {
-                return createSlvWidget(node, inputName, inputData, false);
-            },
             SLVINT(node, inputName, inputData) {
                 return createSlvWidget(node, inputName, inputData, true);
             },
@@ -401,15 +384,6 @@ app.registerExtension({
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== "SmartLoadVideo") return;
 
-        for (const [name, inp] of Object.entries({
-            ...(nodeData.input?.required || {}),
-            ...(nodeData.input?.optional || {}),
-        })) {
-            if (!ANNOTATED_WIDGETS.has(name) || !inp) continue;
-            if (!inp[1]) inp[1] = {};
-            inp[1].widgetType = inp[0] === "FLOAT" ? "SLVFLOAT" : "SLVINT";
-        }
-
         const onNodeCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             onNodeCreated?.apply(this, arguments);
@@ -418,26 +392,40 @@ app.registerExtension({
             const getWidget = (name) => self.widgets?.find((w) => w.name === name);
             const videoWidget = getWidget("video");
             const pathWidget = getWidget("video_path");
-            const rateWidget = replaceNumberWidget(this, getWidget("force_rate"), false);
-            const widthWidget = replaceNumberWidget(this, getWidget("custom_width"), true);
-            const heightWidget = replaceNumberWidget(this, getWidget("custom_height"), true);
+            const rateWidget = getWidget("force_rate");
+            const widthWidget = getWidget("custom_width");
+            const heightWidget = getWidget("custom_height");
             const multipleWidget = getWidget("multiple");
             const rotationWidget = getWidget("rotation");
-            const formatWidget = getWidget("format");
+            const h3Widget = getWidget("h3_compatible");
+            if (h3Widget) h3Widget.label = "H3 Compatible";
             const capSecondsWidget = getWidget("cap_seconds");
             const capWidget = replaceNumberWidget(this, getWidget("frame_load_cap"), true);
             const startWidget = getWidget("start_time");
             const sliceWidget = getWidget("slice_index");
-            const formatMap =
-                nodeData?.input?.required?.format?.[1]?.formats || {};
+            const h3Enabled = () => h3Widget?.value === true;
+            const info = document.createElement("div");
+            info.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;padding:4px 10px;font:12px sans-serif;color:var(--input-text,#ddd)";
+            const labels = ["Input frames", "Total frames", "FPS", "Width", "Height", "Aspect ratio"];
+            const fields = labels.map(() => info.appendChild(document.createElement("span")));
 
-            const widgetBases = {};
-            for (const widget of [rateWidget, widthWidget, heightWidget, capWidget]) {
-                if (widget) widgetBases[widget.name] = { ...widget.options };
-            }
-
-            function currentFormat() {
-                return formatMap[formatWidget?.value] || {};
+            function updateInfo() {
+                const source = self.video_query?.source;
+                const fps = loadedFps();
+                const { total } = previewWindow();
+                const w = Number(widthWidget?.value) || 0;
+                const h = Number(heightWidget?.value) || 0;
+                const multiple = Number(multipleWidget?.value) || 1;
+                const snap = n => Math.ceil(Math.max(1, roundEven(n)) / multiple) * multiple;
+                let width = snap(w || (h ? source?.width * h / source?.height : source?.width));
+                let height = snap(h || (w ? source?.height * w / source?.width : source?.height));
+                if (rotationDegrees() % 180) [width, height] = [height, width];
+                const values = [
+                    source?.frames ? "≈" + source.frames : null, source?.duration ? "≈" + total : null,
+                    fps ? roundToPrecision(fps, 3) : null, width || null, height || null,
+                    width && height ? aspectRatio(width, height) : null,
+                ];
+                fields.forEach((field, i) => { field.textContent = labels[i] + ": " + (values[i] ?? "—"); });
             }
 
             function loadedFps() {
@@ -455,7 +443,7 @@ app.registerExtension({
                 }
                 const current = Number(capWidget.value);
                 if (current > 0) {
-                    const next = legalFrameCountUp(current, currentFormat().frames);
+                    const next = h3Enabled() ? h3FrameCount(current) : current;
                     if (Number(capWidget.value) !== next) capWidget.value = next;
                 }
                 applyPreviewWindow();
@@ -464,9 +452,10 @@ app.registerExtension({
             function applyCapFromSeconds() {
                 if (!capWidget) return;
                 const seconds = Number(capSecondsWidget?.value);
-                const fps = loadedFps();
+                const fps = h3Enabled() ? 24 : loadedFps();
                 if (seconds > 0 && fps > 0) {
-                    const next = framesFromCapSeconds(seconds, fps, currentFormat().frames);
+                    const raw = roundEven(seconds * fps);
+                    const next = h3Enabled() ? h3FrameCount(raw) : raw;
                     if (Number(capWidget.value) !== next) capWidget.value = next;
                 }
                 applyPreviewWindow();
@@ -474,108 +463,35 @@ app.registerExtension({
             this.applyCapFromSeconds = applyCapFromSeconds;
             this.snapCapWidget = snapCapWidget;
 
+            function applyH3Settings() {
+                if (!h3Enabled()) return;
+                if (rateWidget && rateWidget.value !== 24) rateWidget.value = 24;
+                if (multipleWidget && multipleWidget.value !== 32) multipleWidget.value = 32;
+            }
+
             function watchCapInput(widget) {
                 if (!widget) return;
                 const original = widget.callback;
                 widget.callback = function (value) {
                     const result = original?.apply(this, arguments);
+                    applyH3Settings();
                     applyCapFromSeconds();
                     app.graph?.setDirtyCanvas?.(true, true);
                     return result;
                 };
             }
 
-            function applyFormat() {
-                const format = currentFormat();
-                const source = self.video_query?.source;
-                if (rateWidget) {
-                    const wasDefault = widgetReset(rateWidget) == rateWidget.value;
-                    rateWidget.options = { ...widgetBases.force_rate, canvasOnly: true };
-                    rateWidget.options.disable = 0;
-                    if (format.target_rate) setWidgetReset(rateWidget, format.target_rate);
-                    else if (source?.fps) setWidgetReset(rateWidget, source.fps);
-                    else setWidgetReset(rateWidget, undefined);
-                    if (wasDefault && widgetReset(rateWidget) != null) {
-                        rateWidget.value = widgetReset(rateWidget);
-                    }
-                }
-                if (widthWidget || heightWidget) {
-                    const dim = format.dim;
-                    for (const widget of [widthWidget, heightWidget]) {
-                        if (!widget) continue;
-                        const wasDefault = widgetReset(widget) == widget.value;
-                        widget.options = { ...widgetBases[widget.name], canvasOnly: true };
-                        widget.options.disable = 0;
-                        if (dim) {
-                            widget.options.step = dim[0] || widget.options.step;
-                            if (dim[1] != null) widget.options.mod = dim[1];
-                        }
-                        if (widget === widthWidget) {
-                            setWidgetReset(widget, dim?.[2] || undefined);
-                        }
-                        if (widget === heightWidget) {
-                            setWidgetReset(widget, dim?.[3] || undefined);
-                        }
-                        if (wasDefault && widgetReset(widget) != null) {
-                            widget.value = widgetReset(widget);
-                        }
-                    }
-                    if (dim?.[0] && multipleWidget) {
-                        multipleWidget.value = dim[0];
-                    }
-                }
+            function updateCap() {
+                applyH3Settings();
+                const frames = self.video_query?.source?.frames;
+                setWidgetReset(capWidget, frames ? (h3Enabled() ? h3FrameCount(frames) : frames) : undefined);
                 if (capWidget) {
-                    capWidget.options = { ...widgetBases.frame_load_cap, canvasOnly: true };
-                    capWidget.options.disable = 0;
-                    if (format.frames) {
-                        capWidget.options.step = format.frames[0];
-                        capWidget.options.mod = format.frames[1];
-                    }
-                    const rawFrames = source?.frames;
-                    if (rawFrames) {
-                        setWidgetReset(
-                            capWidget,
-                            format.frames ? legalFrameCount(rawFrames, format.frames) : rawFrames
-                        );
-                    } else {
-                        setWidgetReset(capWidget, undefined);
-                    }
+                    capWidget.options.step = h3Enabled() ? 17 : 1;
+                    capWidget.options.mod = h3Enabled() ? 5 : 0;
+                    capWidget.annotation = value => !value && frames ? widgetReset(capWidget) + SOURCE_ARROW : undefined;
                 }
                 snapCapWidget();
                 app.graph?.setDirtyCanvas?.(true, true);
-            }
-
-            if (rateWidget) {
-                rateWidget.annotation = function (value) {
-                    if (value != 0) return;
-                    const fps = self.video_query?.source?.fps;
-                    if (fps != null) return roundToPrecision(fps, 2) + SOURCE_ARROW;
-                };
-            }
-            if (widthWidget) {
-                widthWidget.annotation = function (value) {
-                    const reset = widgetReset(this);
-                    if (value == 0 && reset) return reset + SOURCE_ARROW;
-                };
-            }
-            if (heightWidget) {
-                heightWidget.annotation = function (value) {
-                    const reset = widgetReset(this);
-                    if (value == 0 && reset) return reset + SOURCE_ARROW;
-                };
-            }
-            if (capWidget) {
-                capWidget.annotation = function (value) {
-                    const reset = widgetReset(this);
-                    if (reset != null && (!value || value >= reset)) {
-                        return reset + SOURCE_ARROW;
-                    }
-                    const maxFrames = self.video_query?.source?.frames;
-                    if (!maxFrames) return;
-                    const legal = legalFrameCount(maxFrames, currentFormat().frames);
-                    if (value && value < legal) return;
-                    return legal + SOURCE_ARROW;
-                };
             }
 
             const browseWidget = this.addWidget("button", "browse video path", "image", async () => {
@@ -598,6 +514,9 @@ app.registerExtension({
                 }
             });
             browseWidget.options.serialize = false;
+
+            const infoWidget = this.addDOMWidget("video_info", "info", info, { serialize: false });
+            infoWidget.computeSize = width => [width, 60];
 
             const previewRoot = document.createElement("div");
             previewRoot.style.width = "100%";
@@ -721,14 +640,21 @@ app.registerExtension({
                 const fps = loadedFps();
                 const seek =
                     slice > 0 && cap > 0 && fps > 0 ? start + (slice * cap) / fps : start;
-                const duration = cap > 0 && fps > 0 ? cap / fps : 0;
-                return { seek, duration };
+                const sourceDuration = self.video_query?.source?.duration;
+                const available = Math.max(0, roundEven((sourceDuration - seek) * fps));
+                let total = cap > 0 ? Math.min(cap, available) : available;
+                if (h3Enabled()) total = total < 5 ? 0 : total - (total - 5) % 17;
+                const frames = h3Enabled() && sourceDuration > 0 ? total : cap;
+                const duration = fps > 0 && (frames > 0 || (h3Enabled() && sourceDuration > 0))
+                    ? frames / fps : Infinity;
+                return { seek, duration, total };
             }
 
             function applyPreviewWindow() {
+                updateInfo();
                 const { seek, duration } = previewWindow();
                 previewStart = seek;
-                previewEnd = duration > 0 ? seek + duration : Infinity;
+                previewEnd = seek + duration;
                 if (videoEl.readyState < 1 || !videoEl.duration) return;
                 const end = Number.isFinite(previewEnd)
                     ? Math.min(previewEnd, videoEl.duration)
@@ -777,7 +703,11 @@ app.registerExtension({
                 applyPreviewRotation();
             });
 
+            let queryVersion = 0;
             this.updatePreview = function () {
+                queryVersion++;
+                self.video_query = null;
+                updateCap();
                 const diskPath = String(pathWidget?.value || "").trim();
                 const name = diskPath || videoWidget?.value;
                 if (!name) {
@@ -788,7 +718,7 @@ app.registerExtension({
                     previewWidget.aspectRatio = 0;
                     applyPreviewRotation();
                     self.video_query = null;
-                    applyFormat();
+                    updateCap();
                     fitHeight();
                     return;
                 }
@@ -817,6 +747,7 @@ app.registerExtension({
                     self.video_query = null;
                     return;
                 }
+                const version = queryVersion;
                 const params = diskPath
                     ? { path: diskPath }
                     : { filename, type: "input" };
@@ -825,10 +756,13 @@ app.registerExtension({
                         "/smart_tools/load_video/query?" + new URLSearchParams(params)
                     );
                     const data = resp.ok ? await resp.json() : {};
+                    if (version !== queryVersion) return;
                     self.video_query = data?.source ? data : null;
-                    applyFormat();
+                    updateCap();
                 } catch (_) {
+                    if (version !== queryVersion) return;
                     self.video_query = null;
+                    updateCap();
                 }
             };
 
@@ -848,15 +782,15 @@ app.registerExtension({
                     return result;
                 };
             }
-            if (formatWidget) {
-                const original = formatWidget.callback;
-                formatWidget.callback = function (value) {
+            if (h3Widget) {
+                const original = h3Widget.callback;
+                h3Widget.callback = function (value) {
                     const result = original?.call(this, value);
-                    applyFormat();
+                    updateCap();
                     return result;
                 };
             }
-            watchCapInput(rateWidget);
+            for (const widget of [rateWidget, widthWidget, heightWidget, multipleWidget]) watchCapInput(widget);
             watchCapInput(capSecondsWidget);
             if (capWidget) {
                 const original = capWidget.callback;
@@ -881,6 +815,7 @@ app.registerExtension({
                 rotationWidget.callback = function (value) {
                     const result = original?.apply(this, arguments);
                     applyPreviewRotation();
+                    updateInfo();
                     return result;
                 };
             }
@@ -888,8 +823,9 @@ app.registerExtension({
             const prevWidgetChanged = this.onWidgetChanged;
             this.onWidgetChanged = function (name, value, oldValue, widget) {
                 const result = prevWidgetChanged?.apply(this, arguments);
-                if (name === "format") applyFormat();
-                else if (name === "force_rate" || name === "cap_seconds") {
+                if (name === "h3_compatible") updateCap();
+                else if (name === "force_rate" || name === "multiple" || name === "cap_seconds") {
+                    applyH3Settings();
                     applyCapFromSeconds();
                     app.graph?.setDirtyCanvas?.(true, true);
                 } else if (name === "frame_load_cap") {
@@ -900,6 +836,7 @@ app.registerExtension({
                 } else if (name === "rotation") {
                     applyPreviewRotation();
                 }
+                updateInfo();
                 return result;
             };
 
@@ -927,13 +864,15 @@ app.registerExtension({
                 }
             };
 
-            applyFormat();
+            updateCap();
             this.updatePreview();
         };
 
         const onConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function () {
             const result = onConfigure?.apply(this, arguments);
+            const h3 = this.widgets?.find(widget => widget.name === "h3_compatible");
+            if (typeof h3?.value === "string") h3.value = h3.value === "H3";
             this.updatePreview?.();
             this.applyCapFromSeconds?.();
             return result;

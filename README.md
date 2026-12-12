@@ -238,21 +238,21 @@ Self-contained FFmpeg video loader. It does **not** depend on VideoHelperSuite. 
 |--------|--------|
 | `video` | Combo of videos already in the ComfyUI input folder. Drag-and-drop can add a **small** file here; ComfyUI rejects uploads larger than `--max-upload-size` (default 100 MB). |
 | `video_path` | Absolute path (or `~`) to a video on disk. When set, this is used instead of the combo — FFmpeg reads the file in place, so size does not matter. Use **browse video path**. |
-| `force_rate` | `0` keeps the source fps. The widget shows the source rate (`59.93↩`) when at `0`. Disable (slashed circle) returns to `0`; reset writes the source fps as an explicit value. |
-| `custom_width` / `custom_height` | `0` keeps or derives that edge from the other. Both set crops to the new aspect, then scales. Format presets add reset sizes (H3: 1344×768). |
-| `multiple` | After the target size is chosen, both edges snap **up** to this multiple. Default `1` is a no-op. Selecting a format other than **None** sets this to the preset grid (H3 → 32). You can override it afterward. |
+| `force_rate` | Enter the output fps. `0` uses the source fps. |
+| `custom_width` / `custom_height` | Both at `0` keep the source dimensions. Set one edge to preserve the aspect ratio or set both to crop and scale. |
+| `multiple` | Snap both output dimensions up to this multiple. Defaults to `1`. |
 | `rotation` | Clockwise last-step turn of the loaded **IMAGE** and **mask** (`0`, `90`, `180`, `270`). `90` / `270` swap H×W after custom size. The in-node preview uses the same angle. |
-| `format` | VHS-style model preset (`None`, AnimateDiff, Mochi, LTXV, Hunyuan, Cosmos, Wan, H3). Only updates reset/step targets until you click reset. **H3:** reset 24 fps and 1344×768, `multiple` 32. Requested caps snap **up** to `5 + 17n` (48 → 56); leftover loaded frames still truncate down. |
-| `cap_seconds` | `0` leaves `frame_load_cap` alone. Otherwise live-sets `frame_load_cap` from loaded fps × seconds (`force_rate` if set, else source fps), then snaps **up** to the format frame rule (H3: `2s` at 24 fps → 56). |
-| `frame_load_cap` | `0` loads all remaining frames from the effective start. The widget shows the source (or format-legal) frame count when at `0`. Disable returns to `0`; reset writes that count. Overwritten while `cap_seconds` is `> 0`. |
+| **H3 Compatible** | Set `force_rate` to 24 and `multiple` to 32. Round positive frame caps up to the next count of the form `5 + 17n`. A short final slice trims down to the largest compatible count (112 → 107). Fewer than five remaining frames produce an error. |
+| `cap_seconds` | A positive value sets the frame cap using the loaded fps. H3 mode uses 24 fps for this calculation, so two seconds requests 56 frames. |
+| `frame_load_cap` | Maximum frames to decode per slice. `0` loads all remaining frames. A positive `cap_seconds` takes precedence. |
 | `start_time` | Start offset in seconds (index `0`). |
 | `slice_index` | `0` starts at `start_time`. Each next index jumps forward by `frame_load_cap` frames (`start_time + slice_index * frame_load_cap / fps`). `slice_index > 0` requires `frame_load_cap > 0`. |
 
-**Large clips:** use `video_path` (browse or paste), leave `start_time` at `0`, set `cap_seconds` (e.g. `10`) so `frame_load_cap` is filled and format-snapped, and increment `slice_index` each run (a 2-minute clip in 10-second chunks is indices `0`–`11`).
+**Large clips:** use `video_path` (browse or paste), leave `start_time` at `0`, set `cap_seconds` (e.g. `10`) so `frame_load_cap` is calculated, and increment `slice_index` each run (a 2-minute clip in 10-second chunks is indices `0`–`11`).
 
-The node shows a preview of the selected combo file or disk path, clipped to the loaded slice (`start_time` + `slice_index * frame_load_cap / fps`, for `frame_load_cap / fps` seconds). It annotates `force_rate` / `frame_load_cap` with the source fps and total frames (`web/smart_load_video.js`). Restart ComfyUI after installing or updating this pack so the browse/view/query routes register.
+The node shows a preview of the selected combo file or disk path, clipped to the loaded slice (`start_time` + `slice_index * frame_load_cap / fps`, for `frame_load_cap / fps` seconds). The preview labels show estimated input and output frame counts, output fps, width, height, and aspect ratio. Restart ComfyUI after installing or updating this pack so the browse/view/query routes register.
 
-**Outputs:** `IMAGE` (frame batch), `mask` (inverted alpha, or ones when there is no alpha), `audio` (Comfy `AUDIO` aligned to the loaded slice; silence if the file has no audio), `framerate` (loaded fps: `force_rate` when set, otherwise source fps), `total_frames` (frames actually loaded after format trim).
+**Outputs:** `IMAGE` (frame batch), `mask` (inverted alpha, or ones when there is no alpha), `audio` (Comfy `AUDIO` aligned to the loaded slice; silence if the file has no audio), `framerate` (loaded fps: `force_rate` when set, otherwise source fps), `total_frames` (frames actually loaded).
 
 **ffmpeg:** Same resolve order as Smart Save Video (`SMART_SAVE_VIDEO_FFMPEG` / `VHS_FORCE_FFMPEG_PATH`, `imageio-ffmpeg`, system `PATH`, or a local `ffmpeg` / `ffmpeg.exe`).
 
@@ -363,10 +363,11 @@ Uses either the same local Hugging Face model cache as Smart LLM or an OpenAI-co
 | `device_placement` | **cuda** by default to prevent intermittent CPU-offloaded runs; use **auto** only when the checkpoint cannot fit fully in VRAM. |
 | `enable_thinking` | Default **OFF** and normally should remain off for H3. Thinking can exhaust `max_tokens` before required fields such as `detailed_description`. |
 | `image_1`…`image_4` | Optional still references. Base workflows use only their prescribed sockets; ref2VA numbers connected images densely. |
-| `video` | Optional `IMAGE` frame batch. Every frame is passed in input order, with no node frame cap or resampling. `video_fps` and `max_video_frames` have been removed from H3. IMAGE batches carry no FPS metadata; exact source timestamps are unavailable. |
+| `video` | Optional `IMAGE` frame batch. Frames are analyzed in input order. IMAGE batches carry no source timestamps. |
+| `max_frames` | Maximum video frames analyzed by either backend. The default of 0 keeps all frames. Use 1 for the middle frame or 2 and above to sample evenly across the clip, including both ends. |
 | `audio` | Optional standard `AUDIO` dictionary, directly connectable from VideoHelperSuite **Load Audio**. |
 
-For Unsloth, load the model in Desktop/Studio and create a key in **Settings → API**, then set **backend = API**, enter the server URL and key, click **Fetch API models**, and choose the model (or select **(Auto)** when exactly one model is exposed). See [Unsloth's API guide](https://unsloth.ai/docs/basics/api). The selected model/server must support images for stills and video, and OpenAI-style `input_audio` for connected audio. API video is sent as a sequence of lossless PNG image parts containing every input frame; no native video upload or fabricated timing is used. Large batches remain subject to the server's request/context capacity. Saved nodes from the previous layout migrate their widget values when loaded; obsolete video sampling controls are discarded.
+For Unsloth, load the model in Desktop/Studio and create a key in **Settings → API**, then set **backend = API**, enter the server URL and key, click **Fetch API models**, and choose the model (or select **(Auto)** when exactly one model is exposed). See [Unsloth's API guide](https://unsloth.ai/docs/basics/api). The selected model/server must support images for stills and video, and OpenAI-style `input_audio` for connected audio. API video is sent as a sequence of lossless PNG image parts containing the selected frames; no native video upload or fabricated timing is used. Large batches remain subject to the server's request/context capacity. Saved nodes from the previous layout migrate their widget values when loaded; obsolete video sampling controls are discarded.
 
 Base image mapping:
 

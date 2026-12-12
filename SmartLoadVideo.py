@@ -34,16 +34,6 @@ _ENCODE_ARGS = smart_ffmpeg.ENCODE_ARGS
 _VIDEO_EXTENSIONS = ("webm", "mp4", "mkv", "gif", "mov", "avi", "webp")
 _DIM_MAX = 16384
 _TIME_MAX = 1_000_000.0
-LOAD_FORMATS: dict[str, dict[str, Any]] = {
-    "None": {},
-    "AnimateDiff": {"target_rate": 8, "dim": [8, 0, 512, 512]},
-    "Mochi": {"target_rate": 24, "dim": [16, 0, 848, 480], "frames": [6, 1]},
-    "LTXV": {"target_rate": 24, "dim": [32, 0, 768, 512], "frames": [8, 1]},
-    "Hunyuan": {"target_rate": 24, "dim": [16, 0, 848, 480], "frames": [4, 1]},
-    "Cosmos": {"target_rate": 24, "dim": [8, 0, 1280, 704], "frames": [8, 1]},
-    "Wan": {"target_rate": 16, "dim": [8, 0, 832, 480], "frames": [4, 1]},
-    "H3": {"target_rate": 24, "dim": [32, 0, 1344, 768], "frames": [17, 5]},
-}
 _STREAM_SIZE_RE = re.compile(r"^ *Stream .* Video.*, ([1-9]|\d{2,})x(\d+)")
 _FPS_RE = re.compile(r", ([\d.]+) fps")
 _DURATION_RE = re.compile(r"Duration: (\d+:\d+:\d+\.\d+),")
@@ -69,58 +59,21 @@ def _list_input_videos() -> list[str]:
     return sorted(files)
 
 
-def get_load_format(name: str) -> dict[str, Any]:
-    return dict(LOAD_FORMATS.get(str(name or "None"), {}))
-
-
-def snap_frame_count(count: int, div: int, mod: int) -> int:
-    n = int(count)
-    step = int(div)
-    remainder = int(mod)
-    if n <= 0 or step <= 0:
-        return max(0, n)
-    k = n - ((n - remainder) % step)
-    if k > n:
-        k -= step
-    return max(0, k)
-
-
-def snap_frame_count_up(count: int, div: int, mod: int) -> int:
-    """Smallest n >= max(count, mod) with n % div == mod. 0 stays 0."""
-    n = int(count)
-    step = int(div)
-    remainder = int(mod)
-    if n <= 0 or step <= 0:
-        return max(0, n)
-    n = max(n, remainder)
-    return n + (remainder - n % step) % step
-
-
-def frames_from_cap_seconds(
-    seconds: float,
-    fps: float,
-    frames_rule: list[int] | tuple[int, ...] | None = None,
-) -> int:
-    if float(seconds) <= 0 or float(fps) <= 0:
-        return 0
-    raw = int(round(float(fps) * float(seconds)))
-    if frames_rule and len(frames_rule) >= 2:
-        return snap_frame_count_up(raw, frames_rule[0], frames_rule[1])
-    return raw
+def h3_frame_count(count: int) -> int:
+    count = max(5, count)
+    return count + (5 - count % 17) % 17
 
 
 def resolve_frame_load_cap(
-    frame_load_cap: int,
-    cap_seconds: float,
-    fps: float,
-    frames_rule: list[int] | tuple[int, ...] | None = None,
+    frame_load_cap: int, cap_seconds: float, fps: float, h3_compatible: bool = False
 ) -> int:
-    if float(cap_seconds) > 0:
-        return frames_from_cap_seconds(cap_seconds, fps, frames_rule)
-    cap = int(frame_load_cap)
-    if cap > 0 and frames_rule and len(frames_rule) >= 2:
-        return snap_frame_count_up(cap, frames_rule[0], frames_rule[1])
-    return cap
+    if cap_seconds > 0:
+        count = round(cap_seconds * (24 if h3_compatible else fps))
+    elif frame_load_cap > 0:
+        count = frame_load_cap
+    else:
+        return 0
+    return h3_frame_count(count) if h3_compatible else count
 
 
 def snap_up(dim: int, multiple: int) -> int:
@@ -627,8 +580,6 @@ class SmartLoadVideo:
                         "min": 0.0,
                         "max": 240.0,
                         "step": 1.0,
-                        "disable": 0,
-                        "widgetType": "SLVFLOAT",
                         "tooltip": "0 uses the source framerate.",
                     },
                 ),
@@ -639,8 +590,6 @@ class SmartLoadVideo:
                         "min": 0,
                         "max": _DIM_MAX,
                         "step": 1,
-                        "disable": 0,
-                        "widgetType": "SLVINT",
                         "tooltip": "0 keeps or derives width from the other setting.",
                     },
                 ),
@@ -651,8 +600,6 @@ class SmartLoadVideo:
                         "min": 0,
                         "max": _DIM_MAX,
                         "step": 1,
-                        "disable": 0,
-                        "widgetType": "SLVINT",
                         "tooltip": "0 keeps or derives height from the other setting.",
                     },
                 ),
@@ -663,7 +610,7 @@ class SmartLoadVideo:
                         "min": 1,
                         "max": _DIM_MAX,
                         "step": 1,
-                        "tooltip": "Snap width and height up to this multiple. 1 leaves pixels unchanged. Format presets set this to the model grid (8/16/32).",
+                        "tooltip": "Snap width and height up to this multiple. 1 leaves pixels unchanged.",
                     },
                 ),
                 "rotation": (
@@ -673,16 +620,12 @@ class SmartLoadVideo:
                         "tooltip": "Clockwise rotation of loaded frames.",
                     },
                 ),
-                "format": (
-                    list(LOAD_FORMATS.keys()),
+                "h3_compatible": (
+                    "BOOLEAN",
                     {
-                        "default": "None",
-                        "formats": LOAD_FORMATS,
-                        "tooltip": (
-                            "Model preset. Sets reset targets and snap rules; "
-                            "does not change values until you click reset. "
-                            "H3: 24 fps reset, 1344×768 reset, multiple 32, frames 5+17n."
-                        ),
+                        "default": False,
+                        "display_name": "H3 Compatible",
+                        "tooltip": "Use 24 fps and a 32-pixel grid. Round frame caps up to 5 + 17n. Trim a short slice down to 5 + 17n. At least 5 frames are required.",
                     },
                 ),
                 "cap_seconds": (
@@ -695,7 +638,7 @@ class SmartLoadVideo:
                         "tooltip": (
                             "0 leaves frame_load_cap unchanged. "
                             "Otherwise sets frame_load_cap from loaded fps × seconds, "
-                            "then snaps to the format frame rule."
+                            "or uses 24 fps and rounds up to 5 + 17n in H3 mode."
                         ),
                     },
                 ),
@@ -740,7 +683,7 @@ class SmartLoadVideo:
     DESCRIPTION = (
         "Loads a video from a disk path or the input folder with FFmpeg. "
         "slice_index selects contiguous frame_load_cap chunks from start_time. "
-        "format presets set reset/snap rules (VHS-style)."
+        "H3 Compatible rounds requested frame caps up to 5 + 17n."
     )
 
     def load_video(
@@ -752,7 +695,7 @@ class SmartLoadVideo:
         custom_height: int = 0,
         multiple: int = 1,
         rotation: int = 0,
-        format: str = "None",
+        h3_compatible: bool = False,
         cap_seconds: float = 0.0,
         frame_load_cap: int = 0,
         start_time: float = 0.0,
@@ -762,11 +705,12 @@ class SmartLoadVideo:
 
         ffmpeg_path = _resolve_ffmpeg()
         probe = _probe_video(ffmpeg_path, path)
+        if h3_compatible:
+            force_rate = 24.0
+            multiple = 32
         fps = loaded_framerate(force_rate, probe["fps"])
-        spec = get_load_format(format)
-        frames_rule = spec.get("frames")
         frame_load_cap = resolve_frame_load_cap(
-            frame_load_cap, cap_seconds, fps, frames_rule
+            frame_load_cap, cap_seconds, fps, h3_compatible
         )
         seek = effective_start_seconds(start_time, slice_index, frame_load_cap, fps)
         out_w, out_h = target_size(
@@ -806,6 +750,12 @@ class SmartLoadVideo:
         if images.ndim != 4:
             raise RuntimeError("SmartLoadVideo: decoded frames have an unexpected shape.")
 
+        if h3_compatible:
+            count = len(images)
+            if count < 5:
+                raise ValueError(f"SmartLoadVideo: H3 Compatible requires at least 5 frames, but this slice contains {count}.")
+            images = images[:count - (count - 5) % 17]
+
         if images.shape[-1] == 4:
             mask = 1.0 - images[:, :, :, 3]
             images = images[:, :, :, :3]
@@ -816,21 +766,10 @@ class SmartLoadVideo:
                 device=images.device,
             )
 
-        if frames_rule and len(frames_rule) >= 2:
-            keep = snap_frame_count(int(images.shape[0]), frames_rule[0], frames_rule[1])
-            if keep <= 0:
-                raise RuntimeError(
-                    f"SmartLoadVideo: {images.shape[0]} frames is incompatible with "
-                    f"format {format!r} (need n %{frames_rule[0]} == {frames_rule[1]})."
-                )
-            if keep < int(images.shape[0]):
-                images = images[:keep]
-                mask = mask[:keep]
-
         images = rotate_hw_batch(images, rotation)
         mask = rotate_hw_batch(mask, rotation)
 
-        duration_s = images.shape[0] / fps
+        duration_s = len(images) / fps
         audio = _extract_audio(ffmpeg_path, path, seek, duration_s)
         return (images, mask, audio, float(fps), int(images.shape[0]))
 
@@ -844,7 +783,7 @@ class SmartLoadVideo:
         custom_height=0,
         multiple=1,
         rotation=0,
-        format="None",
+        h3_compatible=False,
         cap_seconds=0.0,
         frame_load_cap=0,
         start_time=0.0,
@@ -863,7 +802,7 @@ class SmartLoadVideo:
             int(custom_height),
             int(multiple),
             int(rotation),
-            str(format),
+            bool(h3_compatible),
             float(cap_seconds),
             int(frame_load_cap),
             float(start_time),

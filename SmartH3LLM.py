@@ -807,6 +807,8 @@ class SmartH3LLM:
                 "image_4": ("IMAGE",),
                 "video": ("IMAGE",),
                 "audio": ("AUDIO",),
+                "max_frames": ("INT", {"default": 0, "min": 0, "max": 2147483647,
+                                       "tooltip": "Maximum video frames to analyze. 0 uses all frames, 1 uses the middle frame, and larger limits sample evenly from first to last."}),
             },
         }
 
@@ -865,11 +867,13 @@ class SmartH3LLM:
         enabled: bool = True,
         generation_revision: int = 0,
         clear_vram_before_load: bool = False,
+        max_frames: int = 0,
     ):
         if not enabled:
             return "disabled"
         return (
             generation_revision,
+            max_frames,
             clear_vram_before_load,
             model_folder,
             skill,
@@ -934,6 +938,7 @@ class SmartH3LLM:
         enabled: bool = True,
         generation_revision: int = 0,
         clear_vram_before_load: bool = False,
+        max_frames: int = 0,
     ):
         if not enabled:
             return (None, None)
@@ -958,7 +963,7 @@ class SmartH3LLM:
         )
         pil_images = [_comfy_image_to_pil(image) for image in active_tensors]
         pil_video = (
-            _comfy_batch_to_pils(video, int(video.shape[0])) if video is not None else None
+            _comfy_batch_to_pils(video, max_frames or int(video.shape[0])) if video is not None else None
         )
         use_audio = audio is not None and audio_usage != "Ignore"
         audio_waveform, audio_duration = _prepare_comfy_audio(audio if use_audio else None)

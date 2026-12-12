@@ -124,41 +124,15 @@ class HelperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "framerate"):
             slv.loaded_framerate(0, 0)
 
-    def test_snap_frame_count_h3(self):
-        self.assertEqual(slv.snap_frame_count(302, 17, 5), 294)
-        self.assertEqual(slv.snap_frame_count(5, 17, 5), 5)
-        self.assertEqual(slv.snap_frame_count(22, 17, 5), 22)
-        self.assertEqual(slv.snap_frame_count(4, 17, 5), 0)
-
-    def test_snap_frame_count_up_h3(self):
-        self.assertEqual(slv.snap_frame_count_up(48, 17, 5), 56)
-        self.assertEqual(slv.snap_frame_count_up(5, 17, 5), 5)
-        self.assertEqual(slv.snap_frame_count_up(22, 17, 5), 22)
-        self.assertEqual(slv.snap_frame_count_up(4, 17, 5), 5)
-        self.assertEqual(slv.snap_frame_count_up(0, 17, 5), 0)
-        self.assertEqual(slv.snap_frame_count_up(39, 17, 5), 39)
-        self.assertEqual(slv.snap_frame_count_up(40, 17, 5), 56)
-
-    def test_frames_from_cap_seconds(self):
-        self.assertEqual(slv.frames_from_cap_seconds(10, 30), 300)
-        self.assertEqual(slv.frames_from_cap_seconds(2, 24, [17, 5]), 56)
-        self.assertEqual(slv.frames_from_cap_seconds(10, 24, [17, 5]), 243)
-        self.assertEqual(slv.frames_from_cap_seconds(0, 24, [17, 5]), 0)
-        self.assertEqual(slv.frames_from_cap_seconds(10, 0), 0)
-        self.assertEqual(
-            slv.frames_from_cap_seconds(10, 59.93, [17, 5]),
-            slv.snap_frame_count_up(599, 17, 5),
-        )
-        self.assertEqual(slv.resolve_frame_load_cap(48, 0, 24, [17, 5]), 56)
-        self.assertEqual(slv.resolve_frame_load_cap(12, 0, 24), 12)
-        self.assertEqual(slv.resolve_frame_load_cap(12, 2, 24, [17, 5]), 56)
-
-    def test_h3_format_spec(self):
-        spec = slv.get_load_format("H3")
-        self.assertEqual(spec["target_rate"], 24)
-        self.assertEqual(spec["dim"], [32, 0, 1344, 768])
-        self.assertEqual(spec["frames"], [17, 5])
-        self.assertEqual(slv.get_load_format("None"), {})
+    def test_frame_caps(self):
+        for raw, expected in [(1, 5), (5, 5), (6, 22), (22, 22), (48, 56), (117, 124)]:
+            self.assertEqual(slv.resolve_frame_load_cap(raw, 0, 30, True), expected)
+        self.assertEqual(slv.resolve_frame_load_cap(0, 5, 24, True), 124)
+        self.assertEqual(slv.resolve_frame_load_cap(0, 0, 30, True), 0)
+        self.assertEqual(slv.resolve_frame_load_cap(12, 2, 30, True), 56)
+        self.assertEqual(slv.resolve_frame_load_cap(12, 0.001, 30, True), 5)
+        self.assertEqual(slv.resolve_frame_load_cap(12, 2, 30), 60)
+        self.assertEqual(slv.resolve_frame_load_cap(12, 0, 30), 12)
 
     def test_rotate_hw_batch_clockwise(self):
         # One RGB frame, 2x3, unique pixels:
@@ -228,7 +202,7 @@ class NodeContractTests(unittest.TestCase):
             "custom_height",
             "multiple",
             "rotation",
-            "format",
+            "h3_compatible",
             "cap_seconds",
             "frame_load_cap",
             "start_time",
@@ -239,13 +213,13 @@ class NodeContractTests(unittest.TestCase):
         self.assertEqual(required["multiple"][1]["default"], 1)
         self.assertEqual(required["rotation"][0], [0, 90, 180, 270])
         self.assertEqual(required["rotation"][1]["default"], 0)
-        self.assertEqual(required["format"][1]["default"], "None")
-        self.assertIn("H3", required["format"][0])
-        self.assertEqual(required["format"][1]["formats"]["H3"]["frames"], [17, 5])
-        self.assertEqual(required["force_rate"][1]["max"], 240.0)
-        self.assertEqual(required["force_rate"][1]["disable"], 0)
-        self.assertEqual(required["force_rate"][1]["widgetType"], "SLVFLOAT")
-        self.assertEqual(required["custom_width"][1]["widgetType"], "SLVINT")
+        self.assertNotIn("format", required)
+        self.assertEqual(required["h3_compatible"][0], "BOOLEAN")
+        self.assertFalse(required["h3_compatible"][1]["default"])
+        for name in ("force_rate", "custom_width", "custom_height"):
+            self.assertNotIn("disable", required[name][1])
+            self.assertNotIn("widgetType", required[name][1])
+            self.assertEqual(required[name][1]["default"], 0)
         self.assertEqual(required["cap_seconds"][1]["default"], 0.0)
         self.assertEqual(required["frame_load_cap"][1]["disable"], 0)
         self.assertEqual(required["frame_load_cap"][1]["widgetType"], "SLVINT")
@@ -277,11 +251,9 @@ class DecodeTests(unittest.TestCase):
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=red:s=64x48:d=1",
-                "-r",
-                "10",
+                "color=c=red:s=64x48:r=24:d=15",
                 "-frames:v",
-                "10",
+                "360",
                 "-pix_fmt",
                 "yuv420p",
                 path,
@@ -322,6 +294,23 @@ class DecodeTests(unittest.TestCase):
                 )
             self.assertEqual(images0.shape[0], 4)
             self.assertEqual(tuple(images0.shape[1:3]), (48, 64))
+
+            with mock.patch.object(slv, "resolve_source", return_value=path):
+                images, masks, audio, fps, total = node.load_video(
+                    video="clip.mp4", h3_compatible=True, cap_seconds=5, slice_index=2,
+                )
+                manual, _, _, manual_fps, manual_total = node.load_video(
+                    video="clip.mp4", h3_compatible=True, force_rate=10, multiple=1,
+                    cap_seconds=0, frame_load_cap=117,
+                )
+                self.assertEqual((manual_fps, manual_total), (24, 124))
+                self.assertEqual(tuple(manual.shape), (124, 64, 64, 3))
+                with self.assertRaisesRegex(ValueError, "at least 5 frames"):
+                    node.load_video(video="clip.mp4", h3_compatible=True, start_time=14.875)
+            self.assertEqual((total, fps), (107, 24))
+            self.assertEqual(len(images), len(masks))
+            self.assertEqual(len(images), total)
+            self.assertEqual(audio["waveform"].shape[-1], round(total / fps * audio["sample_rate"]))
 
 
 class PathResolveTests(unittest.TestCase):
