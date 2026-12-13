@@ -307,6 +307,78 @@ def capture_stream(frames, audio, *args, **kwargs):
 
 
 @mock.patch.object(stream, "_encode_stream", capture_stream)
+def _combine_marked_project(context, video_steps, audio_ticks):
+    continuation = pkg.SmartH3ProjectContinuation()
+    combine = pkg.SmartH3CombineLatentsToVideo()
+    name = f"Sync {context}"
+    previous = None
+    for index in range(1, 6):
+        # 141 frames = 235 audio ticks. Frame 51 and tick 85 coincide.
+        target = clip(T=42, A=235)
+        video, audio = target["samples"]
+        video.fill_(-2)
+        video[:, :, 15] = 2
+        audio.zero_()
+        audio[..., 85] = 1
+        # Distinct tails make an off-by-one copy visible.
+        video[:, :, -video_steps:] = -2 - index
+        audio[..., -audio_ticks:] = -0.01 * index
+        options = {} if context == 39 else {"context_length": context}
+        _, masked, trim, prefix, slot = continuation.prepare(
+            None, target, name, index, anchor_mode="disabled", **options)
+        current = core._streams_from_latent(masked)
+        if previous is not None:
+            assert trim == context
+            assert torch.equal(current[0][:, :, :video_steps], previous[0][:, :, -video_steps:])
+            assert torch.equal(current[1][..., :audio_ticks], previous[1][..., -audio_ticks:])
+            assert torch.equal(current[1][..., audio_ticks:], audio[..., audio_ticks:])
+        previous = current
+        io.SmartH3MotionContextSaveLatent().save(masked, prefix, slot)
+
+    options = {} if context == 39 else {"context_frames": context}
+    combine.combine(_VideoVAE(), _AudioVAE(), name, **options)
+    frames = capture_stream.last["frames"]
+    wave = capture_stream.last["audio"]["waveform"]
+    samples_per_frame = 48000 // 24
+    expected_frames = 141 + 4 * (141 - context)
+    assert frames.shape[0] == expected_frames and wave.shape == (1, 2, expected_frames * samples_per_frame)
+    flashes = torch.where(frames[:, 0, 0, 0] > 0.8)[0].tolist()
+    assert flashes == [51 + i * (141 - context) for i in range(5)]
+    for channel in wave[0]:
+        clicks = torch.where((channel[1:] > 0.5) & (channel[:-1] <= 0.5))[0] + 1
+        assert clicks.tolist() == [frame * samples_per_frame for frame in flashes]
+    return frames, wave
+
+
+def test_project_context_audio_sync_across_five_clips():
+    for context, video_steps, audio_ticks in ((39, 12, 65), (5, 2, 8), (22, 7, 37)):
+        _combine_marked_project(context, video_steps, audio_ticks)
+
+
+@mock.patch.object(stream, "_encode_stream", capture_stream)
+def test_zero_context_combines_three_independent_edits():
+    continuation = pkg.SmartH3ProjectContinuation()
+    combine = pkg.SmartH3CombineLatentsToVideo()
+    name = "Independent reference edits"
+    model = object()
+    videos, waveforms = {}, {}
+    # Render out of order, including clip 3 before clip 1 exists.
+    for index in (3, 1, 2):
+        target = clip(T=27, A=150)  # 90 video frames, exactly 150 audio ticks
+        assert continuation.IS_CHANGED(name, index, "full", 0.7, context_length=0) == ()
+        out_model, out_latent, trim, prefix, slot = continuation.prepare(
+            model, target, name, index, context_length=0)
+        assert out_model is model and out_latent is target and trim == 0 and slot == index
+        saved, = io.SmartH3MotionContextSaveLatent().save(out_latent, prefix, slot)
+        video, audio = target["samples"]
+        videos[index] = core._decode_h3_video_cpu(_VideoVAE(), video)
+        waveforms[index], _ = core._decode_h3_audio_cpu(_AudioVAE(), audio)
+    combine.combine(_VideoVAE(), _AudioVAE(), name, context_frames=0, saved_latent_path=saved)
+    assert torch.equal(capture_stream.last["frames"], torch.cat([videos[i] for i in (1, 2, 3)]))
+    assert torch.equal(capture_stream.last["audio"]["waveform"], torch.cat([waveforms[i] for i in (1, 2, 3)], dim=-1))
+
+
+@mock.patch.object(stream, "_encode_stream", capture_stream)
 def _stream(overlap):
     torch.manual_seed(5)
     starter, exts = clip(), [clip() for _ in range(3)]

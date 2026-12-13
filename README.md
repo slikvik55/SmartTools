@@ -65,7 +65,16 @@ the Smart streaming node only.
   Set a project name and render clip 1. It passes through with zero trim and
   saves to `output/h3_context/<project>/clip_00001.safetensors`. Increment
   `clip_number` after each accepted render. Later clips load the previous slot
-  for overlap. `anchor_clip` selects the earlier saved clip used for colour and
+  for overlap. Set Project Continuation's `context_length` and Combine's
+  `context_frames` to the same value throughout a project. Use **0** for
+  non-overlapping slices of a reference video. Each pass uses its incoming model
+  and latent directly, skips continuation masking and anchoring, and still outputs
+  the numbered slot for Save Latent. Combine joins the full saved clips end to end.
+  The default of 39 frames
+  matches 65 audio ticks exactly. Short contexts of 5 or 22 frames copy the nearest
+  8 or 37 ticks respectively, an 8.33 ms difference at the seam. Combine places
+  each clip's audio on the absolute 24 fps video timeline to avoid cumulative drift.
+  `anchor_clip` selects the earlier saved clip used for colour and
   texture (default 1). For example, if clip 5 establishes a new scene, keep
   `anchor_clip = 5` from clip 6 onward. Choose `disabled` or strength 0
   for masking alone. Re-rendering the same number replaces that clip's saved slot.
@@ -236,8 +245,7 @@ Self-contained FFmpeg video loader. It does **not** depend on VideoHelperSuite. 
 
 | Input | Notes |
 |--------|--------|
-| `video` | Combo of videos already in the ComfyUI input folder. Drag-and-drop can add a **small** file here; ComfyUI rejects uploads larger than `--max-upload-size` (default 100 MB). |
-| `video_path` | Absolute path (or `~`) to a video on disk. When set, this is used instead of the combo — FFmpeg reads the file in place, so size does not matter. Use **browse video path**. |
+| `video_path` | Drop a video, paste its disk path, or use **browse video path**. FFmpeg reads the selected file in place. On local Windows, a browser drop can use a unique matching Explorer selection. If the path is unavailable, select the file in the native picker. |
 | `force_rate` | Enter the output fps. `0` uses the source fps. |
 | `custom_width` / `custom_height` | Both at `0` keep the source dimensions. Set one edge to preserve the aspect ratio or set both to crop and scale. |
 | `multiple` | Snap both output dimensions up to this multiple. Defaults to `1`. |
@@ -246,11 +254,12 @@ Self-contained FFmpeg video loader. It does **not** depend on VideoHelperSuite. 
 | `cap_seconds` | A positive value sets the frame cap using the loaded fps. H3 mode uses 24 fps for this calculation, so two seconds requests 56 frames. |
 | `frame_load_cap` | Maximum frames to decode per slice. `0` loads all remaining frames. A positive `cap_seconds` takes precedence. |
 | `start_time` | Start offset in seconds (index `0`). |
-| `slice_index` | `0` starts at `start_time`. Each next index jumps forward by `frame_load_cap` frames (`start_time + slice_index * frame_load_cap / fps`). `slice_index > 0` requires `frame_load_cap > 0`. |
+| `slice_index` | `0` starts at `start_time`. Each next index advances by the effective frame cap minus `overlap_frames`. A positive index requires a positive cap. |
+| `overlap_frames` | Frames shared by consecutive slices. Defaults to 0. Set it below the effective cap, after any H3 rounding. A 124-frame cap with 5 frames of overlap starts slices at frames 0, 119, and 238. |
 
 **Large clips:** use `video_path` (browse or paste), leave `start_time` at `0`, set `cap_seconds` (e.g. `10`) so `frame_load_cap` is calculated, and increment `slice_index` each run (a 2-minute clip in 10-second chunks is indices `0`–`11`).
 
-The node shows a preview of the selected combo file or disk path, clipped to the loaded slice (`start_time` + `slice_index * frame_load_cap / fps`, for `frame_load_cap / fps` seconds). The preview labels show estimated input and output frame counts, output fps, width, height, and aspect ratio. Restart ComfyUI after installing or updating this pack so the browse/view/query routes register.
+The node shows a preview of the selected file, clipped to the loaded slice using the same overlap and start time. The preview labels show estimated input and output frame counts, output fps, width, height, and aspect ratio. Restart ComfyUI after installing or updating this pack so the browse/view/query routes register.
 
 **Outputs:** `IMAGE` (frame batch), `mask` (inverted alpha, or ones when there is no alpha), `audio` (Comfy `AUDIO` aligned to the loaded slice; silence if the file has no audio), `framerate` (loaded fps: `force_rate` when set, otherwise source fps), `total_frames` (frames actually loaded).
 

@@ -2,24 +2,9 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const IMAGE_PREVIEW_EXT = new Set(["gif", "webp", "avif"]);
-const DEFAULT_MAX_UPLOAD = 100 * 1024 * 1024;
-const PATH_HINT =
-    "This file is larger than ComfyUI's upload limit. Use Browse video path so FFmpeg can read it from disk.";
-
 function extensionOf(filename) {
     const i = String(filename || "").lastIndexOf(".");
     return i >= 0 ? filename.slice(i + 1).toLowerCase() : "";
-}
-
-function maxUploadBytes() {
-    const flags = api.serverFeatureFlags || api.featureFlags || {};
-    const n = Number(flags.max_upload_size);
-    return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_UPLOAD;
-}
-
-function isTooLargeFailure(status, text) {
-    const body = String(text || "");
-    return status === 413 || /too large|request entity too large|413/i.test(body);
 }
 
 function inputViewUrl(filename) {
@@ -351,23 +336,19 @@ function replaceNumberWidget(node, widget, integer) {
     return replacement;
 }
 
-async function uploadVideo(file) {
-    if (file.size > maxUploadBytes()) {
-        throw new Error(PATH_HINT);
+function droppedFilePath(transfer, file) {
+    if (file.path && /^(?:[A-Za-z]:[\\/]|[\\/]{2}|\/)/.test(file.path)) return file.path;
+    const uri = (transfer.getData("text/uri-list") || "").split(/\r?\n/).find(line => /^file:\/\//i.test(line));
+    if (!uri) return "";
+    try {
+        const url = new URL(uri);
+        const path = decodeURIComponent(url.pathname);
+        if (path.split("/").pop() !== file.name) return "";
+        if (url.hostname && url.hostname !== "localhost") return '//' + url.hostname + path;
+        return path.replace(/^\/([A-Za-z]:\/)/, "$1");
+    } catch {
+        return "";
     }
-    const body = new FormData();
-    body.append("image", file);
-    body.append("overwrite", "true");
-    const resp = await api.fetchApi("/upload/image", { method: "POST", body });
-    const text = await resp.text();
-    if (!resp.ok) {
-        if (isTooLargeFailure(resp.status, text)) {
-            throw new Error(PATH_HINT);
-        }
-        throw new Error(`Upload failed (${resp.status}): ${text}`);
-    }
-    const data = JSON.parse(text);
-    return data.name || file.name;
 }
 
 app.registerExtension({
@@ -392,6 +373,10 @@ app.registerExtension({
             const getWidget = (name) => self.widgets?.find((w) => w.name === name);
             const videoWidget = getWidget("video");
             const pathWidget = getWidget("video_path");
+            if (videoWidget) {
+                videoWidget.type = "hidden";
+                videoWidget.computeSize = () => [0, -4];
+            }
             const rateWidget = getWidget("force_rate");
             const widthWidget = getWidget("custom_width");
             const heightWidget = getWidget("custom_height");
@@ -403,6 +388,7 @@ app.registerExtension({
             const capWidget = replaceNumberWidget(this, getWidget("frame_load_cap"), true);
             const startWidget = getWidget("start_time");
             const sliceWidget = getWidget("slice_index");
+            const overlapWidget = getWidget("overlap_frames");
             const h3Enabled = () => h3Widget?.value === true;
             const info = document.createElement("div");
             info.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;padding:4px 10px;font:12px sans-serif;color:var(--input-text,#ddd)";
@@ -494,25 +480,25 @@ app.registerExtension({
                 app.graph?.setDirtyCanvas?.(true, true);
             }
 
-            const browseWidget = this.addWidget("button", "browse video path", "image", async () => {
+            function setVideoPath(path) {
+                if (!path || !pathWidget) return;
+                if (videoWidget) videoWidget.value = "";
+                pathWidget.value = path;
+                pathWidget.callback?.(path);
+                self.graph?.change();
+                self.setDirtyCanvas(true, true);
+            }
+
+            async function browseVideoPath() {
                 app.canvas.node_widget = null;
-                try {
-                    const resp = await api.fetchApi("/smart_tools/load_video/browse_file", {
-                        method: "POST",
-                    });
-                    if (resp.status === 204) return;
-                    if (!resp.ok) {
-                        throw new Error(`Browse failed (${resp.status}): ${await resp.text()}`);
-                    }
-                    const data = await resp.json();
-                    if (!data?.path || !pathWidget) return;
-                    pathWidget.value = data.path;
-                    pathWidget.callback?.(data.path);
-                    self.updatePreview?.();
-                } catch (err) {
-                    alert(err?.message || String(err));
-                }
-            });
+                const resp = await api.fetchApi("/smart_tools/load_video/browse_file", { method: "POST" });
+                if (resp.status === 204) return;
+                if (!resp.ok) throw new Error("Video path picker failed: " + await resp.text());
+                setVideoPath((await resp.json()).path);
+            }
+
+            const browseWidget = this.addWidget("button", "browse video path", "", () =>
+                browseVideoPath().catch(err => alert(err.message)));
             browseWidget.options.serialize = false;
 
             const infoWidget = this.addDOMWidget("video_info", "info", info, { serialize: false });
@@ -637,9 +623,11 @@ app.registerExtension({
                 const start = Math.max(0, Number(startWidget?.value) || 0);
                 const slice = Math.max(0, Number(sliceWidget?.value) || 0);
                 const cap = Math.max(0, Number(capWidget?.value) || 0);
+                const overlap = Math.max(0, Number(overlapWidget?.value) || 0);
+                if (overlap > 0 && overlap >= cap) return { seek: start, duration: 0, total: 0 };
                 const fps = loadedFps();
                 const seek =
-                    slice > 0 && cap > 0 && fps > 0 ? start + (slice * cap) / fps : start;
+                    slice > 0 && cap > 0 && fps > 0 ? start + slice * (cap - overlap) / fps : start;
                 const sourceDuration = self.video_query?.source?.duration;
                 const available = Math.max(0, roundEven((sourceDuration - seek) * fps));
                 let total = cap > 0 ? Math.min(cap, available) : available;
@@ -801,7 +789,7 @@ app.registerExtension({
                     return result;
                 };
             }
-            for (const widget of [startWidget, sliceWidget]) {
+            for (const widget of [startWidget, sliceWidget, overlapWidget]) {
                 if (!widget) continue;
                 const original = widget.callback;
                 widget.callback = function (value) {
@@ -831,7 +819,7 @@ app.registerExtension({
                 } else if (name === "frame_load_cap") {
                     snapCapWidget();
                     app.graph?.setDirtyCanvas?.(true, true);
-                } else if (name === "start_time" || name === "slice_index") {
+                } else if (name === "start_time" || name === "slice_index" || name === "overlap_frames") {
                     applyPreviewWindow();
                 } else if (name === "rotation") {
                     applyPreviewRotation();
@@ -841,27 +829,27 @@ app.registerExtension({
             };
 
             this.onDragOver = (e) => !!e?.dataTransfer?.types?.includes?.("Files");
-            this.onDragDrop = async function (e) {
+            this.onDragDrop = function (e) {
                 const file = e?.dataTransfer?.files?.[0];
                 if (!file) return false;
-                try {
-                    const filename = await uploadVideo(file);
-                    const values = videoWidget?.options?.values;
-                    if (Array.isArray(values) && !values.includes(filename)) {
-                        values.push(filename);
-                    }
-                    if (pathWidget) {
-                        pathWidget.value = "";
-                    }
-                    if (videoWidget) {
-                        videoWidget.value = filename;
-                        videoWidget.callback?.(filename);
-                    }
-                    return true;
-                } catch (err) {
-                    alert(err?.message || String(err));
-                    return false;
+                const path = droppedFilePath(e.dataTransfer, file);
+                if (path) {
+                    setVideoPath(path);
+                } else {
+                    const details = { name: file.name, size: file.size, lastModified: file.lastModified };
+                    (async () => {
+                        const resp = await api.fetchApi("/smart_tools/load_video/dropped_path", {
+                            method: "POST", headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(details),
+                        });
+                        if (resp.ok && resp.status !== 204) {
+                            const data = await resp.json();
+                            if (data.path) return setVideoPath(data.path);
+                        }
+                        await browseVideoPath();
+                    })().catch(err => alert(err.message));
                 }
+                return true;
             };
 
             updateCap();

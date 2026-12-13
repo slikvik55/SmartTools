@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -114,6 +115,13 @@ class HelperTests(unittest.TestCase):
         self.assertAlmostEqual(slv.effective_start_seconds(1.5, 1, 430, 30.0), 1.5 + 430 / 30.0)
         self.assertAlmostEqual(slv.effective_start_seconds(1.5, 2, 430, 30.0), 1.5 + 860 / 30.0)
 
+    def test_overlap_uses_loaded_frames_and_preserves_start_offset(self):
+        for index, frame in enumerate((0, 119, 238)):
+            self.assertAlmostEqual(slv.effective_start_seconds(1.5, index, 124, 24, 5), 1.5 + frame / 24)
+        for cap, overlap in ((124, -1), (124, 124), (124, 125), (0, 5)):
+            with self.assertRaisesRegex(ValueError, "overlap_frames"):
+                slv.effective_start_seconds(0, 0, cap, 24, overlap)
+
     def test_slice_requires_cap(self):
         with self.assertRaisesRegex(ValueError, "frame_load_cap"):
             slv.effective_start_seconds(0.0, 1, 0, 24.0)
@@ -224,6 +232,7 @@ class NodeContractTests(unittest.TestCase):
         self.assertEqual(required["frame_load_cap"][1]["disable"], 0)
         self.assertEqual(required["frame_load_cap"][1]["widgetType"], "SLVINT")
         self.assertEqual(required["slice_index"][1]["default"], 0)
+        self.assertEqual(slv.SmartLoadVideo.INPUT_TYPES()["optional"]["overlap_frames"][1]["default"], 0)
         self.assertNotIn("meta_batch", required)
         self.assertEqual(slv.SmartLoadVideo.RETURN_TYPES, ("IMAGE", "MASK", "AUDIO", "FLOAT", "INT"))
         self.assertEqual(slv.SmartLoadVideo.RETURN_NAMES, ("IMAGE", "mask", "audio", "framerate", "total_frames"))
@@ -251,7 +260,7 @@ class DecodeTests(unittest.TestCase):
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=red:s=64x48:r=24:d=15",
+                "testsrc2=s=64x48:r=24:d=15",
                 "-frames:v",
                 "360",
                 "-pix_fmt",
@@ -305,8 +314,17 @@ class DecodeTests(unittest.TestCase):
                 )
                 self.assertEqual((manual_fps, manual_total), (24, 124))
                 self.assertEqual(tuple(manual.shape), (124, 64, 64, 3))
+                full, *_ = node.load_video(video="clip.mp4", h3_compatible=True)
+                for index, (start, count) in enumerate(((0, 124), (119, 124), (238, 107))):
+                    with mock.patch.object(slv, "_extract_audio", wraps=slv._extract_audio) as extract_audio:
+                        batch, *_ = node.load_video(video="clip.mp4", h3_compatible=True, cap_seconds=5,
+                                                    overlap_frames=5, slice_index=index)
+                    self.assertTrue(torch.equal(batch, full[start:start + count]), f"slice {index}")
+                    self.assertEqual(extract_audio.call_args.args[-2:], (start / 24, count / 24))
                 with self.assertRaisesRegex(ValueError, "at least 5 frames"):
                     node.load_video(video="clip.mp4", h3_compatible=True, start_time=14.875)
+                with self.assertRaisesRegex(ValueError, r"slice_index 3 starts at 15\.500s.*duration is 15\.000s"):
+                    node.load_video(video="clip.mp4", h3_compatible=True, cap_seconds=5, slice_index=3)
             self.assertEqual((total, fps), (107, 24))
             self.assertEqual(len(images), len(masks))
             self.assertEqual(len(images), total)
@@ -361,6 +379,24 @@ class PathResolveTests(unittest.TestCase):
 
 
 class BrowseViewTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows Explorer drop matching")
+    def test_drop_matches_one_selected_video_by_file_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "clip.mp4"
+            clip.write_bytes(b"video")
+            other = Path(tmp) / "other" / clip.name
+            other.parent.mkdir()
+            other.write_bytes(clip.read_bytes())
+            stamp = clip.stat()
+            os.utime(other, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            details = (clip.name, stamp.st_size, stamp.st_mtime_ns // 1_000_000)
+            with mock.patch.object(slv.subprocess, "run") as shell:
+                shell.return_value.stdout = json.dumps([str(clip)])
+                self.assertEqual(slv._selected_explorer_video(*details), str(clip.resolve()))
+                self.assertIsNone(slv._selected_explorer_video(clip.name, 100, details[2]))
+                shell.return_value.stdout = json.dumps([str(clip), str(other)])
+                self.assertIsNone(slv._selected_explorer_video(*details))
+
     async def test_browse_cancel_returns_204(self):
         with mock.patch.object(slv, "_pick_video_file", return_value=""):
             resp = await slv.browse_file_handler(None)

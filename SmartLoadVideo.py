@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import json
 import logging
 import math
 import os
@@ -42,21 +43,6 @@ _AUDIO_RE = re.compile(r", (\d+) Hz, (\w+), ")
 
 def _resolve_ffmpeg() -> str:
     return smart_ffmpeg.resolve_ffmpeg("SmartLoadVideo")
-
-
-def _list_input_videos() -> list[str]:
-    input_dir = folder_paths.get_input_directory()
-    files: list[str] = []
-    if not os.path.isdir(input_dir):
-        return files
-    for name in os.listdir(input_dir):
-        path = os.path.join(input_dir, name)
-        if not os.path.isfile(path):
-            continue
-        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-        if ext in _VIDEO_EXTENSIONS:
-            files.append(name)
-    return sorted(files)
 
 
 def h3_frame_count(count: int) -> int:
@@ -134,9 +120,13 @@ def effective_start_seconds(
     slice_index: int,
     frame_load_cap: int,
     loaded_fps: float,
+    overlap_frames: int = 0,
 ) -> float:
     index = int(slice_index)
     cap = int(frame_load_cap)
+    overlap = int(overlap_frames)
+    if overlap < 0 or (overlap > 0 and overlap >= cap):
+        raise ValueError("SmartLoadVideo: overlap_frames must be zero or smaller than the effective frame_load_cap and non-negative.")
     if index < 0:
         raise ValueError("SmartLoadVideo: slice_index must be >= 0.")
     if cap <= 0 and index > 0:
@@ -147,7 +137,7 @@ def effective_start_seconds(
     fps = float(loaded_fps)
     if fps <= 0:
         raise ValueError("SmartLoadVideo: could not determine framerate.")
-    return float(start_time) + (index * max(0, cap)) / fps
+    return float(start_time) + index * (cap - overlap) / fps
 
 
 def loaded_framerate(force_rate: float, source_fps: float) -> float:
@@ -324,7 +314,7 @@ def _decode_frames(
         raise RuntimeError("SmartLoadVideo: ffmpeg decode pipe closed unexpectedly.") from exc
 
     if not frames:
-        raise RuntimeError("SmartLoadVideo: no frames generated.")
+        return np.empty((0, out_h, out_w, 4 if alpha else 3), dtype=np.float32)
     return np.stack(frames, axis=0)
 
 
@@ -489,6 +479,54 @@ async def browse_file_handler(request):
     return web.json_response({"path": path})
 
 
+def _selected_explorer_video(name, size, modified):
+    # Browsers strip Explorer paths from File objects. Inspect only selected
+    # items; keep filenames out of PowerShell code and return a unique match.
+    if sys.platform != "win32" or _video_extension(name) not in _VIDEO_EXTENSIONS:
+        return None
+    script = """
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $shell = New-Object -ComObject Shell.Application
+    $paths = foreach ($window in $shell.Windows()) {
+        foreach ($item in $window.Document.SelectedItems()) {
+            if ($item.IsFileSystem -and !$item.IsFolder) { $item.Path }
+        }
+    }
+    ConvertTo-Json -InputObject @($paths) -Compress
+    """
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+            capture_output=True, encoding="utf-8", timeout=4, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        matches = set()
+        for path in json.loads(result.stdout):
+            if not isinstance(path, str) or os.path.basename(path).casefold() != name.casefold():
+                continue
+            try:
+                stat = os.stat(path)
+            except OSError:
+                continue
+            if stat.st_size == size and stat.st_mtime_ns // 1_000_000 == modified:
+                matches.add(os.path.realpath(path))
+        return matches.pop() if len(matches) == 1 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+@PromptServer.instance.routes.post("/smart_tools/load_video/dropped_path")
+async def dropped_path_handler(request):
+    if request.remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return web.Response(status=204)
+    data = await request.json()
+    name, size, modified = (data.get(key) for key in ("name", "size", "lastModified"))
+    if not isinstance(name, str) or not isinstance(size, int) or not isinstance(modified, int):
+        return web.Response(status=400, text="Invalid dropped file details.")
+    path = await asyncio.to_thread(_selected_explorer_video, name, size, modified)
+    return web.json_response({"path": path}) if path else web.Response(status=204)
+
+
 @PromptServer.instance.routes.get("/smart_tools/load_video/view")
 async def view_video_handler(request):
     path = safe_view_path(request.rel_url.query.get("path", ""))
@@ -558,10 +596,10 @@ async def query_video_handler(request):
 class SmartLoadVideo:
     @classmethod
     def INPUT_TYPES(cls):
-        files = _list_input_videos()
         return {
             "required": {
-                "video": (files or [""],),
+                # Keep the original widget slot for saved workflow values.
+                "video": ("STRING", {"default": "", "dynamicPrompts": False}),
                 "video_path": (
                     "STRING",
                     {
@@ -569,7 +607,7 @@ class SmartLoadVideo:
                         "placeholder": r"D:\videos\clip.mp4",
                         "tooltip": (
                             "Absolute path (or ~) to a video on disk. "
-                            "When set, this is used instead of the input-folder combo."
+                            "Drop a video, browse, or paste its path to read it in place."
                         ),
                     },
                 ),
@@ -670,10 +708,16 @@ class SmartLoadVideo:
                         "min": 0,
                         "max": 1_000_000,
                         "step": 1,
-                        "tooltip": "0 starts at start_time. Each next index jumps forward by frame_load_cap frames.",
+                        "tooltip": "0 starts at start_time. Each next slice advances by the effective frame cap minus overlap_frames.",
                     },
                 ),
-            }
+            },
+            "optional": {
+                "overlap_frames": ("INT", {
+                    "default": 0, "min": 0, "max": 1_000_000, "step": 1,
+                    "tooltip": "Frames shared with the previous slice. For H3 continuation, match the context length.",
+                }),
+            },
         }
 
     RETURN_TYPES = ("IMAGE", "MASK", "AUDIO", "FLOAT", "INT")
@@ -682,7 +726,7 @@ class SmartLoadVideo:
     CATEGORY = "slikvik"
     DESCRIPTION = (
         "Loads a video from a disk path or the input folder with FFmpeg. "
-        "slice_index selects contiguous frame_load_cap chunks from start_time. "
+        "slice_index selects fixed-length slices with optional overlap from start_time. "
         "H3 Compatible rounds requested frame caps up to 5 + 17n."
     )
 
@@ -700,6 +744,7 @@ class SmartLoadVideo:
         frame_load_cap: int = 0,
         start_time: float = 0.0,
         slice_index: int = 0,
+        overlap_frames: int = 0,
     ):
         path = resolve_source(video, video_path)
 
@@ -712,7 +757,7 @@ class SmartLoadVideo:
         frame_load_cap = resolve_frame_load_cap(
             frame_load_cap, cap_seconds, fps, h3_compatible
         )
-        seek = effective_start_seconds(start_time, slice_index, frame_load_cap, fps)
+        seek = effective_start_seconds(start_time, slice_index, frame_load_cap, fps, overlap_frames)
         out_w, out_h = target_size(
             probe["width"],
             probe["height"],
@@ -746,6 +791,13 @@ class SmartLoadVideo:
             bool(probe["alpha"]),
             yieldable,
         )
+        if len(images_np) == 0:
+            duration = probe["duration"]
+            source_time = f" The reported source duration is {duration:.3f}s." if duration > 0 else ""
+            raise ValueError(
+                f"SmartLoadVideo: slice_index {slice_index} starts at {seek:.3f}s and returned no video frames."
+                f"{source_time} Check slice_index (first slice is 0), start_time, and the selected video."
+            )
         images = torch.from_numpy(images_np)
         if images.ndim != 4:
             raise RuntimeError("SmartLoadVideo: decoded frames have an unexpected shape.")
@@ -788,6 +840,7 @@ class SmartLoadVideo:
         frame_load_cap=0,
         start_time=0.0,
         slice_index=0,
+        overlap_frames=0,
     ):
         try:
             path = resolve_source(video, video_path)
@@ -807,6 +860,7 @@ class SmartLoadVideo:
             int(frame_load_cap),
             float(start_time),
             int(slice_index),
+            int(overlap_frames),
         )
 
     @classmethod

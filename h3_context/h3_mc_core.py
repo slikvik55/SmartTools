@@ -232,7 +232,13 @@ def _canonical_audio(audio, target_sr, frame_count):
     return {"waveform": waveform, "sample_rate": int(target_sr)}
 
 
-def _snap_context_length(requested, available, target_frames):
+def _snap_context_length(requested, available, target_frames, *, allow_short_context=False):
+    if allow_short_context and requested in (5, 22):
+        if requested > min(available, target_frames):
+            raise ValueError(f"The requested {requested}-frame context exceeds the available clip length.")
+        # Exact video runs. prepare() rounds their audio prefix to 8 or 37
+        # ticks; the combine node still places decoded PCM on the video clock.
+        return requested
     # A joint H3 AV prefix must satisfy TWO timing constraints:
     #
     #   1) it must be an exact video-VAE run: 5, 22, 39, 56, 73, 90, ...
@@ -381,7 +387,7 @@ class SmartH3GeneratedAVMaskedContext:
         "region denoises."
     )
 
-    def prepare(self, latent, source_latent, context_length=39, audio_feather_ticks=8):
+    def prepare(self, latent, source_latent, context_length=39, audio_feather_ticks=8, *, allow_short_context=False):
         _require_h3_mask_support()
         target_video, target_audio = _streams_from_latent(latent)
         source_video, source_audio = _streams_from_latent(source_latent)
@@ -397,7 +403,7 @@ class SmartH3GeneratedAVMaskedContext:
 
         target_frames = _pixel_frames(int(target_video.shape[2]))
         source_frames = _pixel_frames(int(source_video.shape[2]))
-        n = _snap_context_length(context_length, source_frames, target_frames)
+        n = _snap_context_length(context_length, source_frames, target_frames, allow_short_context=allow_short_context)
 
         # H3-valid pixel runs 5/22/39/... map to temporal latent runs
         # 2/7/12/... . Both full H3 clips and valid context runs are 2 mod 5

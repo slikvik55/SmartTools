@@ -6,7 +6,7 @@ from pathlib import Path
 from safetensors import safe_open
 
 from . import h3_mc_streaming as stream
-from .h3_project_continuation import PROJECT_NAME, _project_prefix, _slot_path
+from .h3_project_continuation import PROJECT_CONTEXT, PROJECT_NAME, _project_prefix, _slot_path
 
 
 def _project_clips(project_name):
@@ -37,8 +37,8 @@ class SmartH3CombineLatentsToVideo:
         legacy = stream.SmartH3StreamAVExtensionsToVHS.INPUT_TYPES()
         required = {key: ("VAE", {"lazy": True}) for key in ("video_vae", "audio_vae")}
         required["project_name"] = PROJECT_NAME
-        for key in ("context_frames", "video_overlap_frames"):
-            required[key] = legacy["required"][key]
+        required["context_frames"] = PROJECT_CONTEXT
+        required["video_overlap_frames"] = legacy["required"]["video_overlap_frames"]
         required.update(stream._encoding_inputs("video/combined", True))
         optional = {key: legacy["optional"][key] for key in ("colour_anchor", "colour_strength")}
         optional["enabled"] = ("BOOLEAN", {"default": True, "tooltip": "Enable on the final pass to combine the saved project clips."})
@@ -96,8 +96,10 @@ class SmartH3CombineLatentsToVideo:
                     raise ValueError(f"Invalid {key} latent shape in {path}.")
                 return tensor
 
-        contexts = [0] + [stream._snap_av_context_length(context_frames, previous, current)
-                          for previous, current in zip(raw, raw[1:])]
+        contexts = [0] * len(raw)
+        if context_frames != 0:
+            contexts[1:] = [stream._snap_av_context_length(context_frames, previous, current, allow_short_context=True)
+                            for previous, current in zip(raw, raw[1:])]
         audio = stream._assemble_av_audio(
             audio_vae, "generated", raw[0], read(0, "audio"), None,
             ((None, read(i, "audio")) for i in range(1, len(paths))), raw[1:], contexts[1:])
