@@ -44,6 +44,10 @@ the Smart streaming node only.
   original pack's saved files. Paths are absolute or relative to ComfyUI's output
   directory. `clip_index > 0` uses a fixed clip slot; `0` saves a new numbered
   attempt or loads the newest file in a folder.
+  Connect the same final prompt string used for text conditioning to Save Latent's
+  optional `prompt_text` socket. It writes a matching UTF-8 file beside the latent
+  (for example, `clip_00002.txt`). A reroll with a connected prompt replaces that
+  slot's text. Leaving the socket disconnected skips the text file.
   Saves finish in a temporary file before replacing the slot, so a failed write
   preserves the previous clip. Loaded tensors own their memory rather than
   retaining file-backed storage. If Windows reports access denied, the error
@@ -101,11 +105,17 @@ the Smart streaming node only.
   as the last clip, connect Save Latent's `latent_path` to `saved_latent_path`.
   Leave `enabled` off during continuation, then turn it on before queuing the
   final clip. The connection makes the combine wait for the save to finish.
+  Click **Combine now** to assemble the numbered clips already on disk, even
+  while `enabled` is off. This queues the VAEs, Combine, and any Smart Save Video
+  connected to its `video_path`; it skips the sampler and the Save Latent connection.
+  Both modes write a numbered working video in the project folder and return its
+  path. Use Smart Save Video for playback. Leave its `autosave` off and click
+  **Save Video** when you want a copy in your final destination.
   For previously saved clips, leave the path socket disconnected and enable the node.
   It combines every `clip_NNNNN.safetensors` slot in numeric order under
   `output/h3_context/<project_name>/`, skipping gaps and auto-numbered attempts.
   A single clip also works. Set `context_frames` to the context length used for
-  generation. The node previews the 24 fps video and returns its file path.
+  generation. The combined video uses 24 fps.
 - **Stream AV Extensions to VHS** retains its workflow ID and sockets. Both nodes
   use the SmartTools FFmpeg encoder and work without VideoHelperSuite. The socket-based node supports generated starters or an existing video,
   1–64 extension sockets via **Update inputs**, seam blending, and optional colour
@@ -215,6 +225,7 @@ Self-contained FFmpeg video encoder with the same manual-save workflow as **Smar
 | Input | Notes |
 |--------|--------|
 | `images` | Frame batch `(B, H, W, C)` to encode. |
+| `video_path` | Optional encoded video input. Connect **Smart Combine Latents To Video → video_path**. Smart Save Video previews the project's working file directly. Save and autosave copy it with its existing audio and format. A connected path takes precedence over frame inputs; a disabled Combine sends an empty path, clears the preview, and skips saving. |
 | `autosave` | Default **OFF**. When ON, the final video is written during execution; the Save Video button is disabled. |
 | `inc_audio` | Default **ON**. When ON and `audio` is connected, audio is muxed into the single saved file. When OFF (or no audio), exactly one silent video is produced. Never writes both silent and muxed copies. |
 | `frame_rate`, `loop_count`, `pingpong` | Encoding timing controls. |

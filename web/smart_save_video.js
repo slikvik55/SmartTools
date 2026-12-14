@@ -56,11 +56,15 @@ app.registerExtension({
             }
 
             function updateFormatOptionVisibility() {
+                const pathConnected = self.inputs?.some(input => input.name === "video_path" && input.link != null);
+                for (const name of ["format", "inc_audio", "frame_rate", "loop_count", "pingpong"]) {
+                    setWidgetHidden(getWidget(name), pathConnected);
+                }
                 const formatWidget = getWidget("format");
                 const selected = formatWidget?.value;
                 const needed = new Set(formatWidgetMeta[selected] || []);
                 for (const name of FORMAT_OPTION_WIDGETS) {
-                    setWidgetHidden(getWidget(name), !needed.has(name));
+                    setWidgetHidden(getWidget(name), pathConnected || !needed.has(name));
                 }
                 // Do not setSize(computeSize()) — that collapses the node to widget
                 // minimums. Preview leftover absorbs hidden/shown format fields.
@@ -80,6 +84,12 @@ app.registerExtension({
             }
             // Apply after widgets exist.
             setTimeout(updateFormatOptionVisibility, 0);
+            const onConnectionsChange = self.onConnectionsChange;
+            self.onConnectionsChange = function (...args) {
+                const result = onConnectionsChange?.apply(this, args);
+                setTimeout(updateFormatOptionVisibility, 0);
+                return result;
+            };
 
             function showToast(message, isError = false) {
                 const existing = document.getElementById("smart_save_video_toast");
@@ -480,13 +490,13 @@ app.registerExtension({
                 const originalCallback = autosaveWidget.callback;
                 autosaveWidget.callback = function (value) {
                     originalCallback?.call(this, value);
-                    saveBtn.disabled = !!value;
+                    saveBtn.disabled = !!value || !self.currentVideo?.filename;
                     // Autosave ON means the current preview is (or will be) written — treat as saved.
                     if (value && self.currentVideo?.filename) {
                         markVideoSaved(self.currentVideo);
                     }
                 };
-                saveBtn.disabled = !!autosaveWidget.value;
+                saveBtn.disabled = true;
             }
 
             // Same preview sizing as VHS VideoCombine:
@@ -720,6 +730,7 @@ app.registerExtension({
                 const info = gifs[0] || null;
                 const originalInfo = gifs[1] || null;
                 this.currentVideo = info;
+                saveBtn.disabled = isAutoSave() || !info?.filename;
                 setPreviewSource(info, originalInfo);
                 if (info?.filename && isAutoSave()) {
                     markVideoSaved(info);

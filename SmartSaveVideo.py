@@ -15,6 +15,7 @@ import shutil
 import string
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from string import Template
@@ -532,6 +533,37 @@ async def save_video_handler(request):
         return web.Response(status=500, text=str(exc))
 
 
+def _encoded_file_preview(video_path):
+    source = Path(video_path).expanduser().resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"Smart Save Video: encoded video file not found: {source}")
+    extension = source.suffix.lower()
+    mime = {".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska",
+            ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".m4v": "video/mp4"}.get(extension)
+    if not mime:
+        raise ValueError(f"Smart Save Video: unsupported encoded video extension: {extension}")
+    temp = Path(folder_paths.get_temp_directory()).resolve()
+    output = Path(folder_paths.get_output_directory()).resolve()
+    if source.is_relative_to(temp):
+        root, kind = temp, "temp"
+    elif source.is_relative_to(output):
+        root, kind = output, "output"
+    else:
+        # ComfyUI's /view and the Save button address files relative to a managed root.
+        preview_dir = temp / "SmartSaveVideo"
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=preview_dir, suffix=extension, delete=False) as handle:
+            preview = Path(handle.name)
+        try:
+            shutil.copyfile(source, preview)
+        except BaseException:
+            preview.unlink(missing_ok=True)
+            raise
+        source, root, kind = preview, temp, "temp"
+    return {"filename": source.name, "subfolder": os.path.dirname(source.relative_to(root).as_posix()),
+            "type": kind, "format": mime, "fullpath": str(source)}
+
+
 class SmartSaveVideo:
     def __init__(self):
         self.prefix_append = "_sv_" + "".join(random.choice(string.ascii_lowercase) for _ in range(5))
@@ -542,7 +574,6 @@ class SmartSaveVideo:
         formats = _list_formats()
         return {
             "required": {
-                "images": ("IMAGE", {"tooltip": "Frame batch to encode as video."}),
                 "autosave": (
                     "BOOLEAN",
                     {
@@ -617,16 +648,20 @@ class SmartSaveVideo:
                 ),
             },
             "optional": {
-                "audio": ("AUDIO",),
+                "images": ("IMAGE", {"lazy": True, "tooltip": "Frame batch to encode as video."}),
+                "audio": ("AUDIO", {"lazy": True}),
                 "original": (
                     "IMAGE",
                     {
+                        "lazy": True,
                         "tooltip": (
                             "Optional original frames. When connected, preview shows "
                             "New | Original side-by-side and synced."
                         ),
                     },
                 ),
+                "video_path": ("STRING", {"forceInput": True,
+                    "tooltip": "Preview and save an encoded video directly. An empty path clears the preview."}),
             },
             "hidden": {
                 "prompt": "PROMPT",
@@ -637,6 +672,24 @@ class SmartSaveVideo:
     @classmethod
     def IS_CHANGED(cls, **kwargs):
         return kwargs.get("save_trigger", 0)
+
+    def check_lazy_status(self, video_path=None, **inputs):
+        if video_path is not None:
+            return []
+        return [name for name in ("images", "audio", "original") if name in inputs and inputs[name] is None]
+
+    @staticmethod
+    def _save_preview(preview, filename_prefix, use_timestamp):
+        base = folder_paths.get_output_directory()
+        directory, stem, _ = resolve_output_dir(filename_prefix, base)
+        path, name = next_available_path(directory, stem, use_timestamp=bool(use_timestamp),
+                                         ext=Path(preview["filename"]).suffix)
+        shutil.copy2(preview["fullpath"], path)
+        saved = dict(preview, fullpath=path)
+        if _is_within_base(directory, base):
+            subfolder = os.path.dirname(Path(os.path.relpath(path, base)).as_posix())
+            saved.update(filename=name, subfolder=subfolder, type="output")
+        return saved
 
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("video_path",)
@@ -651,7 +704,7 @@ class SmartSaveVideo:
 
     def save_video(
         self,
-        images,
+        images=None,
         autosave=False,
         inc_audio=True,
         frame_rate=24.0,
@@ -672,7 +725,15 @@ class SmartSaveVideo:
         original=None,
         prompt=None,
         extra_pnginfo=None,
+        video_path=None,
     ):
+        if video_path is not None:
+            if not video_path.strip():
+                return {"ui": {"ssv_gifs": []}, "result": ("",)}
+            preview = _encoded_file_preview(video_path)
+            if autosave:
+                preview = self._save_preview(preview, filename_prefix, use_timestamp)
+            return {"ui": {"ssv_gifs": [preview]}, "result": (preview["fullpath"],)}
         if images is None or (isinstance(images, torch.Tensor) and images.numel() == 0):
             return {"ui": {"ssv_gifs": []}, "result": ("",)}
 
@@ -726,30 +787,9 @@ class SmartSaveVideo:
         if autosave:
             current_prompt_id = id(prompt) if prompt is not None else None
             if current_prompt_id != self.last_prompt_id:
+                video_ui = self._save_preview(video_ui, filename_prefix, use_timestamp)
+                final_path = video_ui["fullpath"]
                 self.last_prompt_id = current_prompt_id
-                out_base_dir = folder_paths.get_output_directory()
-                out_dir, base_name, out_subfolder = resolve_output_dir(
-                    filename_prefix, out_base_dir
-                )
-                ext = os.path.splitext(encoded_name)[1] or ".mp4"
-                dst_path, new_filename = next_available_path(
-                    out_dir, base_name, use_timestamp=bool(use_timestamp), ext=ext
-                )
-                shutil.copy2(encoded_path, dst_path)
-                final_path = dst_path
-                if _is_within_base(out_dir, out_base_dir):
-                    # Preview the saved output copy when it is viewable via /view.
-                    video_ui = {
-                        "filename": new_filename,
-                        "subfolder": out_subfolder,
-                        "type": "output",
-                        "format": mime,
-                        "frame_rate": float(frame_rate),
-                        "fullpath": dst_path,
-                    }
-                else:
-                    # Keep temp preview entry for UI loading when saving outside output/.
-                    video_ui["fullpath"] = dst_path
 
         gifs = [video_ui]
         has_original = original is not None and not (

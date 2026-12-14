@@ -30,7 +30,7 @@ class SmartH3CombineLatentsToVideo:
     RETURN_NAMES = ("video_path",)
     OUTPUT_NODE = True
     HAS_INTERMEDIATE_OUTPUT = True
-    DESCRIPTION = "Decode the project's numbered H3 clips in order and save one video with audio."
+    DESCRIPTION = "Combine numbered project latents into a working video for Smart Save Video."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -39,7 +39,8 @@ class SmartH3CombineLatentsToVideo:
         required["project_name"] = PROJECT_NAME
         required["context_frames"] = PROJECT_CONTEXT
         required["video_overlap_frames"] = legacy["required"]["video_overlap_frames"]
-        required.update(stream._encoding_inputs("video/combined", True))
+        encoding = stream._encoding_inputs("combined", True)
+        required.update({key: encoding[key] for key in ("pix_fmt", "crf", "save_metadata", "trim_to_audio")})
         optional = {key: legacy["optional"][key] for key in ("colour_anchor", "colour_strength")}
         optional["enabled"] = ("BOOLEAN", {"default": True, "tooltip": "Enable on the final pass to combine the saved project clips."})
         optional["saved_latent_path"] = ("STRING", {"forceInput": True, "tooltip": "Connect Save Latent's latent_path to wait for the current clip to finish saving."})
@@ -51,10 +52,12 @@ class SmartH3CombineLatentsToVideo:
         return [key for key, value in (("video_vae", video_vae), ("audio_vae", audio_vae)) if value is None]
 
     @classmethod
-    def IS_CHANGED(cls, project_name, enabled=True, **kwargs):
+    def IS_CHANGED(cls, project_name, enabled=True, saved_latent_path=None, **kwargs):
         if enabled is False:
             return False
-        if project_name is None:
+        # Combine now supplies an empty path in place of the Save Latent link.
+        # Rebuild even if the previous temp preview has since been removed.
+        if project_name is None or saved_latent_path == "":
             return float("nan")
         try:
             return tuple((path.name, _stamp(path)) for path in _project_clips(project_name))
@@ -62,13 +65,13 @@ class SmartH3CombineLatentsToVideo:
             return float("nan")
 
     def combine(self, video_vae, audio_vae, project_name, context_frames=39, video_overlap_frames=39,
-                filename_prefix="video/combined", pix_fmt="yuv420p", crf=19, save_metadata=False,
-                trim_to_audio=True, save_output=True, colour_anchor=False, colour_strength=1.0,
+                pix_fmt="yuv420p", crf=19, save_metadata=False,
+                trim_to_audio=True, colour_anchor=False, colour_strength=1.0,
                 prompt=None, extra_pnginfo=None, unique_id=None, enabled=True, saved_latent_path=None):
         if not enabled:
-            return {"ui": {"images": [], "animated": (), "gifs": []}, "result": ("",)}
+            return ("",)
         paths = _project_clips(project_name)
-        if saved_latent_path is not None and Path(saved_latent_path).resolve() not in {path.resolve() for path in paths}:
+        if saved_latent_path and Path(saved_latent_path).resolve() not in {path.resolve() for path in paths}:
             raise ValueError(f"Saved latent {saved_latent_path!r} is outside the numbered clip slots for project {project_name!r}.")
         stamps = [_stamp(path) for path in paths]
         raw = []
@@ -115,8 +118,8 @@ class SmartH3CombineLatentsToVideo:
                     strength=colour_strength).stream(decoded)
             return decoded
 
+        prefix = _project_prefix(project_name).rsplit("/", 1)[0] + "/combined"
         result = stream._encode_stream(
-            stream._OneShotFrameSequence(sum(raw) - sum(contexts), frames), audio, filename_prefix,
-            pix_fmt, crf, save_metadata, trim_to_audio, save_output, prompt, extra_pnginfo, unique_id)
-        result["result"] = (result["result"][0][1][-1],)
-        return result
+            stream._OneShotFrameSequence(sum(raw) - sum(contexts), frames), audio, prefix,
+            pix_fmt, crf, save_metadata, trim_to_audio, True, prompt, extra_pnginfo, unique_id)
+        return (result["result"][0][1][-1],)

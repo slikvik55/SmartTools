@@ -262,6 +262,36 @@ class EncodeBehaviorTests(unittest.TestCase):
 
 
 class NodeTests(unittest.TestCase):
+    def test_encoded_path_previews_and_saves_the_existing_file(self):
+        node = ssv.SmartSaveVideo()
+        with (tempfile.TemporaryDirectory() as root,
+              mock.patch.object(ssv.folder_paths, "get_temp_directory", return_value=os.path.join(root, "temp")),
+              mock.patch.object(ssv.folder_paths, "get_output_directory", return_value=os.path.join(root, "out")),
+              mock.patch.object(ssv, "encode_video", side_effect=AssertionError("unexpected re-encode"))):
+            src = Path(root, "temp", "video", "combined_00001.mkv")
+            src.parent.mkdir(parents=True)
+            src.write_bytes(b"encoded video with audio")
+            inputs = dict(video_path=str(src), images=torch.ones(1), original=torch.ones(1))
+            result = node.save_video(**inputs)
+            preview, = result["ui"]["ssv_gifs"]
+            self.assertEqual(result["result"], (str(src),))
+            self.assertEqual((preview["type"], preview["subfolder"], preview["filename"]), ("temp", "video", src.name))
+            request = types.SimpleNamespace(json=mock.AsyncMock(return_value=dict(preview, filename_prefix="manual/movie")))
+            self.assertEqual(asyncio.run(ssv.save_video_handler(request))["status"], 200)
+            manual, = Path(root, "out", "manual").glob("movie_*.mkv")
+            self.assertEqual(manual.read_bytes(), src.read_bytes())
+            saved = node.save_video(**inputs, autosave=True, filename_prefix="auto/movie")
+            self.assertEqual(saved["ui"]["ssv_gifs"][0]["type"], "output")
+            target = Path(saved["result"][0])
+            self.assertEqual(target.parent, Path(root, "out", "auto"))
+            self.assertEqual(target.read_bytes(), src.read_bytes())
+
+            disabled = node.save_video(video_path="", images=torch.ones(1), autosave=True)
+            self.assertEqual(disabled, {"ui": {"ssv_gifs": []}, "result": ("",)})
+            self.assertEqual(len(list(Path(root, "out").rglob("*.mkv"))), 2)
+            self.assertEqual(node.check_lazy_status(video_path="", images=None, original=None), [])
+            self.assertEqual(node.check_lazy_status(images=None, original=None), ["images", "original"])
+
     def test_node_registration_and_defaults(self):
         self.assertIs(ssv.NODE_CLASS_MAPPINGS["SmartSaveVideo"], ssv.SmartSaveVideo)
         required = ssv.SmartSaveVideo.INPUT_TYPES()["required"]

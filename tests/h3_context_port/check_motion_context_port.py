@@ -150,6 +150,35 @@ def test_save_load_roundtrip_and_names():
         pass
 
 
+def test_prompt_text_follows_the_latent_filename_and_reroll():
+    from pathlib import Path
+    save = io.SmartH3MotionContextSaveLatent().save
+    prefix = "h3_prompts/clip"
+    text = "  Café coat\r\n[Shot 2]\n"
+    fixed, = save(clip(), prefix, 2, text)
+    sidecar = Path(fixed).with_suffix(".txt")
+    assert sidecar.read_bytes() == text.encode("utf-8")
+    save(clip(), prefix, 2, "Replacement")
+    before = Path(fixed).read_bytes()
+    replace = os.replace
+    def locked_slot(source, target):
+        if target == fixed:
+            raise PermissionError("locked")
+        replace(source, target)
+    with mock.patch.object(io.os, "replace", side_effect=locked_slot):
+        try:
+            save(clip(), prefix, 2, "Rejected")
+        except RuntimeError as error:
+            assert "locked" in str(error)
+        else:
+            raise AssertionError("Expected locked clip to fail")
+    assert sidecar.read_text() == "Replacement" and Path(fixed).read_bytes() == before
+    auto, = save(clip(), prefix, 0, "")
+    assert Path(auto).with_suffix(".txt").read_bytes() == b""
+    plain, = save(clip(), prefix, 3)
+    assert not Path(plain).with_suffix(".txt").exists()
+
+
 def test_selected_latent_mode():
     from unittest import mock
     c = clip()
@@ -407,8 +436,9 @@ def test_project_combines_saved_slots_in_order():
     first, last = clip(), clip()
     save(last, prefix, 10)
     save(clip(), prefix, 0)
-    result = node.combine(_VideoVAE(), _AudioVAE(), name)
-    assert result["result"] == ("x.mp4",)
+    assert node.IS_CHANGED(name, saved_latent_path="") != node.IS_CHANGED(name, saved_latent_path="")
+    result = node.combine(_VideoVAE(), _AudioVAE(), name, saved_latent_path="")
+    assert result == ("x.mp4",)
     assert capture_stream.last["frames"].shape[0] == 124
     stamp = node.IS_CHANGED(name)
     saved_path, = save(first, prefix, 1)
@@ -426,7 +456,7 @@ def test_disabled_project_combine_skips_project_and_vaes():
     assert node.check_lazy_status(None, None, enabled=False) == []
     assert node.check_lazy_status(None, None) == ["video_vae", "audio_vae"]
     assert node.IS_CHANGED("missing", enabled=False) is False
-    assert node.combine(None, None, "missing", enabled=False)["result"] == ("",)
+    assert node.combine(None, None, "missing", enabled=False) == ("",)
     socket = node.INPUT_TYPES()["optional"]["saved_latent_path"]
     assert socket[0] == io.SmartH3MotionContextSaveLatent.RETURN_TYPES[0]
     assert socket[1]["forceInput"] and not socket[1].get("lazy")

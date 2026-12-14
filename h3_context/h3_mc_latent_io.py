@@ -12,7 +12,10 @@
 import json
 import logging
 import os
+from pathlib import Path
+import shutil
 import tempfile
+from threading import Lock
 from fractions import Fraction
 import torch
 import comfy.nested_tensor
@@ -30,9 +33,10 @@ except ImportError:
 
 
 _LOG = logging.getLogger("h3_motion_context")
+_CLIP_COMMIT_LOCK = Lock()
 
 
-def _save_latent_file(tensors, path):
+def _save_latent_file(tensors, path, prompt_text=None):
     """Finish serialization before replacing a clip slot, preserving it on failure.
 
     Replacing a directory entry also avoids opening an existing file for writing
@@ -44,7 +48,26 @@ def _save_latent_file(tensors, path):
             prefix=".h3-latent-", suffix=".tmp", dir=os.path.dirname(path))
         os.close(descriptor)  # safetensors must open it itself, especially on Windows
         _st_save(tensors, temporary_path, metadata={"format": "h3_motion_context_av_v1"})
-        os.replace(temporary_path, path)
+        with _CLIP_COMMIT_LOCK:
+            if prompt_text is None:
+                os.replace(temporary_path, path)
+            else:
+                sidecar = Path(path).with_suffix(".txt")
+                with tempfile.TemporaryDirectory(prefix=".h3-prompt-", dir=sidecar.parent) as staging:
+                    pending = Path(staging, "prompt")
+                    backup = Path(staging, "previous")
+                    pending.write_bytes(prompt_text.encode("utf-8"))
+                    if sidecar.exists():
+                        shutil.copyfile(sidecar, backup)
+                    os.replace(pending, sidecar)
+                    try:
+                        os.replace(temporary_path, path)
+                    except OSError:
+                        if backup.exists():
+                            os.replace(backup, sidecar)
+                        else:
+                            sidecar.unlink()
+                        raise
     except Exception as error:
         raise RuntimeError(
             "Smart H3 Motion Context Save Latent could not save to '%s'. "
@@ -189,6 +212,10 @@ class SmartH3MotionContextSaveLatent:
                                "old behaviour, a new numbered file every "
                                "run (numbers count runs, not clips)."}),
             },
+            "optional": {
+                "prompt_text": ("STRING", {"forceInput": True,
+                    "tooltip": "Connect the final prompt string to save a matching UTF-8 .txt file beside the latent."}),
+            },
         }
 
     RETURN_TYPES = ("STRING",)
@@ -200,7 +227,7 @@ class SmartH3MotionContextSaveLatent:
                    "Context node can pin audio from it via the matching "
                    "Load node.")
 
-    def save(self, latent, filename_prefix, clip_index=0):
+    def save(self, latent, filename_prefix, clip_index=0, prompt_text=None):
         if _st_save is None:
             raise RuntimeError("h3_motion_context: safetensors is not "
                                "available; cannot save latents.")
@@ -224,7 +251,7 @@ class SmartH3MotionContextSaveLatent:
         else:
             path = os.path.join(folder, "%s_%05d_.safetensors"
                                 % (filename, counter))
-        _save_latent_file({"video": video, "audio": audio}, path)
+        _save_latent_file({"video": video, "audio": audio}, path, prompt_text)
         _LOG.info("h3_motion_context: saved AV latent to %s (video %s, "
                   "audio %s)", path, tuple(video.shape), tuple(audio.shape))
         return (path,)

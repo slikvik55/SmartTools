@@ -32,3 +32,22 @@ assert.equal(origVideoEl.paused, true);
 origVideoEl.play();
 assert.equal(videoEl.paused, false);
 console.log("Smart Save Video synchronization checks passed");
+
+const preview = {
+    videoEl: { removeAttribute() { this.src = ""; }, load() {} },
+    origVideoEl: { removeAttribute() { this.src = ""; }, load() {} },
+    newPanel: { label: { style: {} } }, origPanel: { panel: { style: {} } },
+    previewWidget: {}, saveBtn: {}, fitHeight() {}, api: { apiURL: path => path },
+    URLSearchParams, isAutoSave: () => false, node: {},
+};
+const setSrc = source.slice(source.indexOf("            function setVideoSrc("), source.indexOf("            function syncFollowerTime()"));
+const executed = source.slice(source.indexOf("            function setPreviewSource("), source.lastIndexOf("        };"));
+vm.runInNewContext(`(function(){ let compareMode, syncing, followerSeekPending, lastSavedKey; ${setSrc}\n${executed} }).call(node)`, preview);
+preview.node.onExecuted({ ssv_gifs: [{ filename: "combined.mp4", type: "temp", subfolder: "video" }] });
+assert.match(preview.videoEl.src, /combined\.mp4/);
+assert.equal(preview.saveBtn.disabled, false);
+preview.node.onExecuted({ ssv_gifs: [] });
+assert.equal(preview.node.currentVideo, null);
+assert.equal(preview.videoEl.src, "");
+assert.equal(preview.origVideoEl.src, "");
+assert.equal(preview.saveBtn.disabled, true);
