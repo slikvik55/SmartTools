@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +32,23 @@ def _load(name: str):
 _load("SmartLLM")
 _load("SmartH3LLM")
 h3_prompt = _load("SmartH3Prompt")
+
+
+class VisualStyleTests(unittest.TestCase):
+    def test_shared_presets_follow_json_edits(self):
+        presets = _load("h3_visual_styles")
+        h3 = _load("SmartH3LLM")
+        self.assertIn("steady, clear focus", presets.visual_style_text("Mobile phone"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "styles.json")
+            path.write_text(json.dumps({"Auto": "Automatic", "Test phone": "Keep the subject sharply focused."}),
+                            encoding="utf-8")
+            with mock.patch.object(presets, "_STYLES_PATH", path):
+                for node in (h3.SmartH3LLM, h3_prompt.SmartH3Prompt):
+                    self.assertEqual(node.INPUT_TYPES()["required"]["visual_style"][0], ["Auto", "Test phone"])
+                controls = h3._controls_text("15", "Test phone", 0, "Ignore", "", None)
+                self.assertIn("Keep the subject sharply focused.", controls)
+                self.assertEqual(h3_prompt.SmartH3Prompt.IS_CHANGED("Test phone"), "Keep the subject sharply focused.")
 
 
 def _inputs(**overrides):

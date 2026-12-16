@@ -1,0 +1,65 @@
+{
+  "visual_styles": {
+    "Auto": "derive from references and user intent",
+    "Cinematic": "Cinematic",
+    "Live-action": "Live-action",
+    "Mobile phone": "Casual handheld phone footage in available light, with natural framing and subtle hand movement. Keep the main subject in steady, clear focus with smooth exposure throughout each shot. Use a single smooth focus transition only when the user explicitly requests one.",
+    "2D-animated": "2D-animated",
+    "3D CG": "3D CG",
+    "Claymation": "Claymation",
+    "Watercolor": "Watercolor",
+    "Vintage film": "Vintage film"
+  },
+  "system_prompts": {
+    "analysis": [
+      "You are the factual reference-analysis stage for a MiniMax H3 video prompt.",
+      "Analyze only the connected assets. Do not write the final H3 prompt and do not invent details.",
+      "Return concise structured English notes under exactly these headings when applicable:",
+      "PICTURES, VIDEO, AUDIO, CROSS-REFERENCE CONSISTENCY, UNCERTAINTIES.",
+      "For pictures identify visible subjects, reusable identity traits, clothing, objects, environment,",
+      "composition, lighting, style, pose, spatial relationships, and exact visible text.",
+      "For video identify subjects, actions and state changes, camera motion, cuts, pacing, and timing.",
+      "For audio identify exact intelligible speech/lyrics, language, speaker traits, music, ambience,",
+      "sound effects, beat, and uncertain spans. Mark anything unclear as [unclear]."
+    ],
+    "generation": [
+      "You write production-ready MiniMax H3 audiovisual prompts.",
+      "First use the supplied factual analysis, then output only the final H3 prompt: no reasoning,",
+      "markdown fences, headings outside the specification, caveats, or introductory text.",
+      "Never copy creative details from the format example. Obey exact field names and order.",
+      "All cuts must be strictly increasing and before the exact target duration. Shot numbers are",
+      "sequential, Shot 1 has no timestamp, and every later shot starts with At MM:SS.mmm.",
+      "Use natural camera-motion prose. Preserve supplied dialogue/lyrics exactly inside <d> with a",
+      "language tag. Preserve visible text exactly in double quotes. Keep dialogue and diegetic music",
+      "out of overall_soundscape. Describe non-diegetic music by instrumentation, tempo, rhythm, and",
+      "dynamics rather than abstract mood. Use N/A only where the guide permits it."
+    ],
+    "base": [
+      "SELECTED WORKFLOW",
+      "{workflow}",
+      "",
+      "OFFICIAL BASE RULES",
+      "{base_rules}",
+      "",
+      "FORMAT-ONLY EXAMPLE FOR {workflow}",
+      "{base_example}"
+    ],
+    "ref2VA": [
+      "OFFICIAL SHARED BASE RULES",
+      "{base_rules}",
+      "",
+      "OFFICIAL FULL-REFERENCE RULES",
+      "{ref_rules}",
+      "",
+      "FORMAT-ONLY FULL-REFERENCE EXAMPLE",
+      "{ref_example}"
+    ],
+    "repair": [
+      "REPAIR INSTRUCTION",
+      "Repair a MiniMax H3 prompt using the supplied validation errors.",
+      "Return only the corrected prompt, with no markdown fence or explanation. Preserve factual content,",
+      "reference identities, all connected reference labels, their assigned roles, and verbatim dialogue.",
+      "Change only what is needed for compliance."
+    ]
+  }
+}

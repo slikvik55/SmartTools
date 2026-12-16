@@ -27,6 +27,12 @@ from .llm_prompt_utils import parse_output_replacements, apply_output_replacemen
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MEGAPIXELS = 0.3
+MEGAPIXELS_INPUT = ("FLOAT", {
+    "default": DEFAULT_MEGAPIXELS, "min": 0.0, "max": 100.0, "step": 0.01,
+    "tooltip": "Maximum megapixels per image or video frame. Preserves aspect ratio. 0 keeps the original size.",
+})
+
 CLEAR_VRAM_INPUT = ("BOOLEAN", {
     "default": False,
     "tooltip": "Offload ComfyUI models and clear unused GPU memory before each LLM execution, "
@@ -72,26 +78,32 @@ def _validate_model_folder(model_folder: str) -> str:
     return str(root.resolve())
 
 
-def _comfy_image_to_pil(image: torch.Tensor) -> Any:
-    from PIL import Image
-
+def _comfy_image_to_pil(image: torch.Tensor, megapixels: float = 0) -> Any:
     if image.ndim != 4:
         raise ValueError(f"SmartLLM: expected IMAGE batch (B,H,W,C), got shape {tuple(image.shape)}")
-    frame = image[0].detach().cpu().clamp(0.0, 1.0).numpy()
-    rgb = (frame * 255.0).round().astype(np.uint8)
-    return Image.fromarray(rgb, mode="RGB")
+    return _frame_tensor_to_pil(image[0], megapixels)
 
 
-def _frame_tensor_to_pil(frame: torch.Tensor) -> Any:
+def _frame_tensor_to_pil(frame: torch.Tensor, megapixels: float = 0) -> Any:
     from PIL import Image
 
     arr = frame.detach().cpu().clamp(0.0, 1.0).numpy()
     rgb = (arr * 255.0).round().astype(np.uint8)
     if rgb.ndim == 2:
-        return Image.fromarray(rgb, mode="L").convert("RGB")
-    if rgb.shape[-1] == 4:
-        return Image.fromarray(rgb, mode="RGBA").convert("RGB")
-    return Image.fromarray(rgb, mode="RGB")
+        image = Image.fromarray(rgb, mode="L").convert("RGB")
+    elif rgb.shape[-1] == 4:
+        image = Image.fromarray(rgb, mode="RGBA").convert("RGB")
+    else:
+        image = Image.fromarray(rgb, mode="RGB")
+    if megapixels > 0:
+        budget = max(1, int(round(megapixels * 1_000_000)))
+        width, height = image.size
+        if width * height > budget:
+            scale = (budget / (width * height)) ** 0.5
+            new_width = min(budget, max(1, int(width * scale)))
+            new_height = min(budget // new_width, max(1, int(height * scale)))
+            image = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+    return image
 
 
 def _even_frame_indices(n: int, max_frames: int) -> list[int]:
@@ -121,7 +133,7 @@ def _resolve_video_frame_budget(total_frames: int, max_video_frames: int) -> int
     return n
 
 
-def _comfy_batch_to_pils(image: torch.Tensor, max_frames: int = 0) -> list[Any]:
+def _comfy_batch_to_pils(image: torch.Tensor, max_frames: int = 0, megapixels: float = 0) -> list[Any]:
     """Convert IMAGE batch to PIL frames, subsampling tensor indices first when capped."""
     if image.ndim != 4:
         raise ValueError(f"SmartLLM: expected IMAGE batch (B,H,W,C), got shape {tuple(image.shape)}")
@@ -133,7 +145,7 @@ def _comfy_batch_to_pils(image: torch.Tensor, max_frames: int = 0) -> list[Any]:
     _throw_if_interrupted()
     pils: list[Any] = []
     for i in idxs:
-        pils.append(_frame_tensor_to_pil(image[i]))
+        pils.append(_frame_tensor_to_pil(image[i], megapixels))
         if len(pils) % 16 == 0:
             _throw_if_interrupted()
     if budget < n:
@@ -811,6 +823,7 @@ class SmartLLM:
             "optional": {
                 "enabled": ("BOOLEAN", {"default": True, "label_on": "Enabled", "label_off": "Disabled"}),
                 "clear_vram_before_load": CLEAR_VRAM_INPUT,
+                "megapixels": MEGAPIXELS_INPUT,
                 # Updated by the frontend on re-enable to invalidate older cached generations.
                 "generation_revision": ("INT", {"default": 0, "min": 0, "max": 9007199254740991}),
                 "image": (
@@ -875,11 +888,13 @@ class SmartLLM:
         enabled: bool = True,
         generation_revision: int = 0,
         clear_vram_before_load: bool = False,
+        megapixels: float = DEFAULT_MEGAPIXELS,
     ):
         if not enabled:
             return "disabled"
         return (
             generation_revision,
+            megapixels,
             clear_vram_before_load,
             model_folder,
             system_prompt,
@@ -921,6 +936,7 @@ class SmartLLM:
         enabled: bool = True,
         generation_revision: int = 0,
         clear_vram_before_load: bool = False,
+        megapixels: float = DEFAULT_MEGAPIXELS,
     ):
         if not enabled:
             return (None,)
@@ -935,9 +951,9 @@ class SmartLLM:
 
         pil_images: list[Any] = []
         if image is not None:
-            pil_images.append(_comfy_image_to_pil(image))
+            pil_images.append(_comfy_image_to_pil(image, megapixels))
         if image_2 is not None:
-            pil_images.append(_comfy_image_to_pil(image_2))
+            pil_images.append(_comfy_image_to_pil(image_2, megapixels))
 
         pil_video: list[Any] | None = None
         if video is not None:
@@ -947,7 +963,7 @@ class SmartLLM:
                     tuple(video.shape),
                     int(video.shape[0]),
                 )
-            pil_video = _comfy_batch_to_pils(video, int(video.shape[0]))
+            pil_video = _comfy_batch_to_pils(video, int(video.shape[0]), megapixels)
 
         waveform, _ = _prepare_comfy_audio(audio)
         cache_key = None

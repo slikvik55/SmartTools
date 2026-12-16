@@ -48,7 +48,7 @@ def test_project_continuation_reads_only_required_saved_slots():
     base = dict(model=model, latent=target, project_name=name)
     first = node.prepare(**base, clip_number=1)
     assert first[0] is model and first[1] is target
-    assert first[2:] == (0, "h3_context/Project with spaces/clip", 1)
+    assert first[2:] == (0, "SmartProjects/Project with spaces/clip", 1)
     assert node.IS_CHANGED(name, 1, "full", 0.7) == ()
     root, previous = clip(), clip()
     (root_path,) = save(root, *first[3:])
@@ -431,7 +431,7 @@ def test_stream_timeline_audio_and_sink():
 def test_project_combines_saved_slots_in_order():
     node = pkg.SmartH3CombineLatentsToVideo()
     name = "Combine project"
-    prefix = f"h3_context/{name}/clip"
+    prefix = f"SmartProjects/{name}/clip"
     save = io.SmartH3MotionContextSaveLatent().save
     first, last = clip(), clip()
     save(last, prefix, 10)

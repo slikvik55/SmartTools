@@ -128,7 +128,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("Audio 1", inventory)
 
     def test_only_matching_base_example_is_injected(self):
-        prompt = h3._generation_system_prompt("base", "I2VA")
+        prompt = h3._generation_system_prompt("base", "I2VA", h3.read_system_prompts())
         self.assertIn("### Case 2: I2VA", prompt)
         self.assertNotIn("### Case 1: T2VA", prompt)
         self.assertNotIn("### Case 3: FL2VA", prompt)
@@ -286,7 +286,7 @@ class PipelineTests(unittest.TestCase):
                 ref_image_4_role="Auto from prompt",
                 ref_video_role="Auto from prompt",
                 prompt="A red ball rolls.",
-                video=torch.linspace(0, 1, 9).reshape(9, 1, 1, 1).expand(-1, 2, 2, 3),
+                video=torch.linspace(0, 1, 9).reshape(9, 1, 1, 1).expand(-1, 600, 800, 3),
                 max_frames=3,
                 verbatim_dialogue="",
                 video_duration=15.0,
@@ -301,6 +301,7 @@ class PipelineTests(unittest.TestCase):
             )
         self.assertEqual(prompt, valid)
         self.assertEqual([frame.getpixel((0, 0))[0] for frame in calls[0]["pil_video"]], [0, 128, 255])
+        self.assertEqual([frame.size for frame in calls[0]["pil_video"]], [(632, 474)] * 3)
         self.assertEqual(analysis, "PICTURES\nA factual red ball.")
         self.assertIn("A factual red ball.", calls[1]["user_prompt"])
         self.assertIsNone(calls[1].get("audio_waveform"))

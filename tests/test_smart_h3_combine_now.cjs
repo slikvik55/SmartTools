@@ -22,7 +22,7 @@ test("manual Combine queues the saved project and updates the wired preview", as
         1: node("KSampler"), 2: node("SmartH3MotionContextSaveLatent", { latent: ["1", 0] }),
         3: node("SmartH3CombineLatentsToVideo", {
             enabled: false, saved_latent_path: ["2", 0], video_vae: ["6", 0], audio_vae: ["7", 0],
-            project_name: ["8", 0],
+            project_name: ["8", 0], save_reference_clip: ["2", 0],
         }),
         4: node("SmartSaveVideo", { video_path: ["3", 0], images: ["9", 0], original: ["9", 0],
             audio: ["9", 1], filename_prefix: ["10", 0], autosave: false }),
@@ -52,6 +52,7 @@ test("manual Combine queues the saved project and updates the wired preview", as
     assert.deepEqual(Object.keys(prompt), ["3", "4", "6", "7", "8", "10"]);
     assert.equal(prompt[3].inputs.saved_latent_path, "");
     assert.equal(prompt[3].inputs.enabled, true);
+    assert.equal(prompt[3].inputs.save_reference_clip, false);
     assert.deepEqual(prompt[4].inputs, { video_path: ["3", 0], filename_prefix: ["10", 0], autosave: false });
     assert.equal(JSON.stringify(output), snapshot);
     const preview = { filename: "combined_00001.mp4", type: "temp" };

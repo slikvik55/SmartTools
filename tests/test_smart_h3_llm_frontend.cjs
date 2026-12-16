@@ -32,7 +32,7 @@ async function main() {
         "attn_implementation", "unload_model", "device_placement", "enable_thinking"];
     class Node {
         constructor() {
-            this.widgets = ["enabled", "clear_vram_before_load", "generation_revision", ...names.filter(name => name !== "prompt"), "find_replace", "max_frames", "prompt"]
+            this.widgets = ["enabled", "clear_vram_before_load", "megapixels", "generation_revision", ...names.filter(name => name !== "prompt"), "find_replace", "max_frames", "prompt"]
                 .map(name => name === "api_model"
                     ? { name, value: "(Auto)", options: { values: ["(Auto)"] } }
                     : { name, value: "", options: {} });
@@ -64,6 +64,8 @@ async function main() {
     widget("clear_vram_before_load").value = true;
     assert.equal(widget("generation_revision").value, 0);
     assert.equal(widget("max_frames").value, 0);
+    assert.equal(widget("megapixels").value, 0.3);
+    widget("megapixels").value = 0.15;
     widget("max_frames").value = 8;
     widget("enabled").callback(true);
     assert(widget("generation_revision").value > 0);
@@ -74,6 +76,7 @@ async function main() {
     const restored = new Node();
     restored.onConfigure(saved);
     assert.equal(restored.widgets.find(w => w.name === "max_frames").value, 8);
+    assert.equal(restored.widgets.find(w => w.name === "megapixels").value, 0.15);
     assert.equal(restored.widgets.find(w => w.name === "find_replace").value, "{test1},{hello}");
     assert.equal(restored.widgets.find(w => w.name === "prompt").value, "my prompt");
     assert.equal(restored.widgets.find(w => w.name === "enabled").value, false);

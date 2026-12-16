@@ -34,6 +34,7 @@ except ImportError:
 
 _LOG = logging.getLogger("h3_motion_context")
 _CLIP_COMMIT_LOCK = Lock()
+PROJECT_ROOT = "SmartProjects"
 
 
 def _save_latent_file(tensors, path, prompt_text=None):
@@ -120,7 +121,7 @@ def _resolve_latent_path(path, clip_index=0):
     """
     p = (path or "").strip().strip('"').strip("'")
     if not p:
-        p = "h3_context"
+        p = PROJECT_ROOT
     candidates = [p, os.path.join(folder_paths.get_output_directory(), p)]
     for c in candidates:
         if os.path.isfile(c):
@@ -197,7 +198,7 @@ class SmartH3MotionContextSaveLatent:
                     "tooltip": "The sampler's output latent (the same one "
                                "you wire into the decode nodes)."}),
                 "filename_prefix": ("STRING", {
-                    "default": "h3_context/clip",
+                    "default": f"{PROJECT_ROOT}/clip",
                     "tooltip": "Saved under the ComfyUI output folder. The "
                                "default keeps all chain latents in one "
                                "folder so the Load node can always pick "
@@ -279,7 +280,7 @@ class SmartH3MotionContextLoadLatent:
         return {
             "required": {
                 "latent_path": ("STRING", {
-                    "default": "h3_context",
+                    "default": PROJECT_ROOT,
                     "tooltip": "A saved latent file, or a folder (relative "
                                "paths resolve against the ComfyUI output "
                                "directory). Pointing at a specific FILE "

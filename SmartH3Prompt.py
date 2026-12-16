@@ -7,11 +7,11 @@ from .SmartH3LLM import (
     _BASE_WORKFLOWS,
     _REF_IMAGE_ROLES,
     _REF_VIDEO_ROLES,
-    _STYLES,
     _format_duration,
     _required_ref_task_types,
     _validate_h3_output,
 )
+from .h3_visual_styles import read_visual_styles, visual_style_text
 
 
 def _text_widget(
@@ -160,7 +160,8 @@ def _base_prompt(
 ) -> str:
     shots = list(shot_descriptions)
     if visual_style != "Auto":
-        shots[0] = _prepend_sentence(shots[0], f"{visual_style} style")
+        style = visual_style_text(visual_style)
+        shots[0] = _prepend_sentence(shots[0], f"{visual_style} style" if style == visual_style else style)
 
     if workflow == "I2VA":
         shots[0] = _prepend_sentence(
@@ -509,12 +510,13 @@ def _ref_prompt(
         audio_description,
         audio_usage,
     )
-    style_line = (
-        "The target video uses a coherent visual style based on the supplied reference "
-        "descriptions."
-        if visual_style == "Auto"
-        else f"The target video uses a {visual_style} visual style."
-    )
+    style = visual_style_text(visual_style)
+    if visual_style == "Auto":
+        style_line = "The target video uses a coherent visual style based on the supplied reference descriptions."
+    elif style == visual_style:
+        style_line = f"The target video uses a {visual_style} visual style."
+    else:
+        style_line = style
     soundscape = _strip_heading(overall_soundscape, "overall_soundscape")
     if not soundscape:
         if audio_description and audio_usage != "Ignore":
@@ -611,7 +613,7 @@ class SmartH3Prompt:
                     "FLOAT",
                     {"default": 15.0, "min": 0.01, "max": 3600.0, "step": 0.01},
                 ),
-                "visual_style": (list(_STYLES), {"default": "Auto"}),
+                "visual_style": (list(read_visual_styles()), {"default": "Auto"}),
                 "audio_usage": (list(_AUDIO_USAGES), {"default": "Auto from prompt"}),
                 "subject_definitions": _text_widget(
                     "Subject Definitions",
@@ -645,6 +647,10 @@ class SmartH3Prompt:
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("h3_prompt",)
     FUNCTION = "run"
+
+    @classmethod
+    def IS_CHANGED(cls, visual_style, **kwargs):
+        return visual_style_text(visual_style)
     OUTPUT_NODE = False
     CATEGORY = "slikvik/Prompt"
     DISPLAY_NAME = "Smart H3 Prompt"

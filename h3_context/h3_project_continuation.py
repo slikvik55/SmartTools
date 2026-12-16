@@ -7,10 +7,12 @@ import folder_paths
 
 from .h3_continuation_anchor import SmartH3ContinuationAnchor
 from .h3_mc_core import SmartH3GeneratedAVMaskedContext
-from .h3_mc_latent_io import SmartH3MotionContextLoadLatent
+from .h3_mc_latent_io import PROJECT_ROOT, SmartH3MotionContextLoadLatent
 
 
-PROJECT_NAME = ("STRING", {"default": "My Project", "tooltip": "Project folder under output/h3_context."})
+PROJECT_NAME = ("STRING", {"default": "My Project", "tooltip": f"Project folder under output/{PROJECT_ROOT}."})
+CLIP_NUMBER = ("INT", {"default": 1, "min": 1, "max": 9999,
+                       "tooltip": "Clip you are rendering. Start at 1 and increment after each accepted clip."})
 PROJECT_CONTEXT = ("INT", {"default": 39, "min": 0, "max": 9999,
                            "tooltip": "Use the same frame count in Project Continuation and Combine. "
                                       "0 edits each clip independently and joins the full clips end to end. "
@@ -23,7 +25,7 @@ def _project_prefix(project_name):
     if (not name or name.endswith(".") or PureWindowsPath(name).is_reserved()
             or re.search(r'[<>:"/\\|?*%\x00-\x1f]', name)):
         raise ValueError("Use a project name that is a single folder name, without paths or filename templates.")
-    return f"h3_context/{name}/clip"
+    return f"{PROJECT_ROOT}/{name}/clip"
 
 
 def _input_slots(clip_number, anchor_mode, strength, anchor_clip, context_length):
@@ -58,8 +60,7 @@ class SmartH3ProjectContinuation:
             "model": ("MODEL",),
             "latent": mask["latent"],
             "project_name": PROJECT_NAME,
-            "clip_number": ("INT", {"default": 1, "min": 1, "max": 9999,
-                                    "tooltip": "Clip you are rendering. Start at 1 and increment after each accepted clip."}),
+            "clip_number": CLIP_NUMBER,
             "context_length": PROJECT_CONTEXT,
             "audio_feather_ticks": mask["audio_feather_ticks"],
             "anchor_mode": (["full", "contrast_only", "disabled"], {

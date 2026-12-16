@@ -81,7 +81,7 @@ class SmartLLMTests(unittest.TestCase):
             args = inputs(backend="API", system_prompt="My system message.", prompt="My request.",
                           api_key="env:MY_KEY", max_tokens=0, prompt_folder=folder, prompt_file="guide.md",
                           find_replace="{test1},{hello}", unload_model=True,
-                          image=torch.zeros(1, 2, 3, 3), image_2=torch.zeros(1, 2, 3, 3),
+                          image=torch.zeros(1, 600, 800, 3), image_2=torch.zeros(1, 2, 3, 3),
                           video=torch.zeros(129, 2, 3, 3),
                           audio={"waveform": waveform, "sample_rate": 16000})
             with (mock.patch.object(llm, "_load_model") as local,
@@ -99,6 +99,8 @@ class SmartLLMTests(unittest.TestCase):
             self.assertEqual(kwargs["user_prompt"], "My request.")
             self.assertEqual(kwargs["max_tokens"], 0)
             self.assertEqual(len(kwargs["pil_images"]), 2)
+            self.assertEqual([image.size for image in kwargs["pil_images"]], [(632, 474), (3, 2)])
+            self.assertEqual(llm._comfy_image_to_pil(args["image"], 0).size, (800, 600))
             self.assertEqual(len(kwargs["pil_video"]), 129)
             self.assertIsNone(kwargs["video_fps"])
             self.assertEqual(tuple(kwargs["audio_waveform"].shape), (1, 16000))

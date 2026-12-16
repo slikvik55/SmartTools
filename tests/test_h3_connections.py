@@ -31,6 +31,25 @@ VALID = ("integrated_multimodal_description: [Shot 1] A static shot.\n\n"
 
 
 class ConnectionTests(unittest.TestCase):
+    def test_system_prompt_file_edits_reach_all_passes(self):
+        config_module = sys.modules[h3.read_system_prompts.__module__]
+        config = json.loads(config_module._STYLES_PATH.read_text(encoding="utf-8"))
+        args = node_args(backend="API")
+        original_key = h3.SmartH3LLM.IS_CHANGED(**args)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "config.json")
+            config["system_prompts"].update(analysis=["Observe", "Listen"], generation="Write",
+                                             base="Workflow {workflow}", repair="Fix errors")
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with (mock.patch.object(config_module, "_STYLES_PATH", path),
+                  mock.patch.object(api, "resolve_model", return_value=("http://test/v1", "chosen")),
+                  mock.patch.object(api, "generate", side_effect=["notes", "bad draft", VALID]) as generate):
+                self.assertNotEqual(original_key, h3.SmartH3LLM.IS_CHANGED(**args))
+                h3.SmartH3LLM().run(**args)
+                self.assertEqual([call.kwargs["system_prompt"] for call in generate.call_args_list],
+                                 ["Observe\nListen", "Write\n\nWorkflow T2VA",
+                                  "Write\n\nWorkflow T2VA\n\nFix errors"])
+
     def test_final_replacements_are_literal_ordered_and_allow_deletion(self):
         pairs = h3._parse_output_replacements("{test1},{hello}\r\n\n{hello},{a,b}\n{delete},{}")
         self.assertEqual(h3._apply_output_replacements("test1 test1 Test1 delete", pairs), "a,b a,b Test1 ")

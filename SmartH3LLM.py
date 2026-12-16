@@ -11,6 +11,8 @@ import torch
 
 from .SmartLLM import (
     CLEAR_VRAM_INPUT,
+    DEFAULT_MEGAPIXELS,
+    MEGAPIXELS_INPUT,
     _release_comfy_vram,
     _audio_cache_key,
     _comfy_batch_to_pils,
@@ -32,6 +34,7 @@ from .llm_prompt_utils import (
 )
 from . import h3_api
 from .h3_prompt_files import read_prompt_file
+from .h3_visual_styles import read_system_prompts, read_visual_styles, visual_style_text
 
 logger = logging.getLogger(__name__)
 
@@ -40,17 +43,6 @@ _BASE_GUIDE_PATH = _REFERENCE_DIR / "base-en.txt"
 _REF_GUIDE_PATH = _REFERENCE_DIR / "ref-en.txt"
 
 _BASE_WORKFLOWS = ("T2VA", "I2VA", "FL2VA", "L2VA")
-_STYLES = (
-    "Auto",
-    "Cinematic",
-    "Live-action",
-    "Mobile phone",
-    "2D-animated",
-    "3D CG",
-    "Claymation",
-    "Watercolor",
-    "Vintage film",
-)
 _AUDIO_USAGES = ("Auto from prompt", "Copy/reuse", "Reference only", "Ignore")
 _REF_IMAGE_ROLES = (
     "Auto from prompt",
@@ -197,18 +189,6 @@ def _asset_inventory(
     return "\n".join(lines) if lines else "- No reference assets are active for this workflow."
 
 
-def _analysis_system_prompt() -> str:
-    return """You are the factual reference-analysis stage for a MiniMax H3 video prompt.
-Analyze only the connected assets. Do not write the final H3 prompt and do not invent details.
-Return concise structured English notes under exactly these headings when applicable:
-PICTURES, VIDEO, AUDIO, CROSS-REFERENCE CONSISTENCY, UNCERTAINTIES.
-For pictures identify visible subjects, reusable identity traits, clothing, objects, environment,
-composition, lighting, style, pose, spatial relationships, and exact visible text.
-For video identify subjects, actions and state changes, camera motion, cuts, pacing, and timing.
-For audio identify exact intelligible speech/lyrics, language, speaker traits, music, ambience,
-sound effects, beat, and uncertain spans. Mark anything unclear as [unclear]."""
-
-
 def _analysis_user_prompt(inventory: str, user_prompt: str) -> str:
     return f"""ACTIVE ASSETS
 {inventory}
@@ -253,12 +233,7 @@ def _controls_text(
     verbatim_dialogue: str,
     audio_duration: float | None,
 ) -> str:
-    style = "derive from references and user intent" if visual_style == "Auto" else visual_style
-    if visual_style == "Mobile phone":
-        style = ("Casual footage shot on a handheld mobile phone in available light. "
-                 "Let the framing drift slightly between small hand corrections, with a little "
-                 "motion blur on quick movements and brief autofocus or exposure adjustments "
-                 "when the subject distance or lighting changes")
+    style = visual_style_text(visual_style)
     shots = "Auto (choose the minimum useful number)" if int(shot_count) == 0 else str(int(shot_count))
     audio_relation = ""
     if audio_duration is not None:
@@ -281,29 +256,14 @@ def _controls_text(
 {dialogue}"""
 
 
-def _generation_system_prompt(skill: str, workflow: str) -> str:
+def _generation_system_prompt(skill: str, workflow: str, prompts: dict[str, str]) -> str:
     base_rules, base_example = _base_rules_and_example(workflow)
-    common = """You write production-ready MiniMax H3 audiovisual prompts.
-First use the supplied factual analysis, then output only the final H3 prompt: no reasoning,
-markdown fences, headings outside the specification, caveats, or introductory text.
-Never copy creative details from the format example. Obey exact field names and order.
-All cuts must be strictly increasing and before the exact target duration. Shot numbers are
-sequential, Shot 1 has no timestamp, and every later shot starts with At MM:SS.mmm.
-Use natural camera-motion prose. Preserve supplied dialogue/lyrics exactly inside <d> with a
-language tag. Preserve visible text exactly in double quotes. Keep dialogue and diegetic music
-out of overall_soundscape. Describe non-diegetic music by instrumentation, tempo, rhythm, and
-dynamics rather than abstract mood. Use N/A only where the guide permits it."""
-    if skill == "base":
-        return (
-            f"{common}\n\nSELECTED WORKFLOW\n{workflow}\n\nOFFICIAL BASE RULES\n{base_rules}"
-            f"\n\nFORMAT-ONLY EXAMPLE FOR {workflow}\n{base_example}"
-        )
-    ref_rules, ref_example = _ref_rules_and_example()
-    return (
-        f"{common}\n\nOFFICIAL SHARED BASE RULES\n{base_rules}\n\n"
-        f"OFFICIAL FULL-REFERENCE RULES\n{ref_rules}\n\n"
-        f"FORMAT-ONLY FULL-REFERENCE EXAMPLE\n{ref_example}"
-    )
+    fields = {"workflow": workflow, "base_rules": base_rules, "base_example": base_example}
+    if skill == "ref2VA":
+        fields["ref_rules"], fields["ref_example"] = _ref_rules_and_example()
+    # Substitute only these guide markers, leaving literal braces in user text alone.
+    section = re.sub(r"\{(\w+)\}", lambda m: fields.get(m[1], m[0]), prompts[skill])
+    return prompts["generation"] + "\n\n" + section
 
 
 def _generation_user_prompt(
@@ -654,14 +614,9 @@ def _repair_prompts(
     verbatim_dialogue: str,
     generation_system: str,
     generation_user: str,
+    repair_instruction: str,
 ) -> tuple[str, str]:
-    system = generation_system + """
-
-REPAIR INSTRUCTION
-Repair a MiniMax H3 prompt using the supplied validation errors.
-Return only the corrected prompt, with no markdown fence or explanation. Preserve factual content,
-reference identities, all connected reference labels, their assigned roles, and verbatim dialogue.
-Change only what is needed for compliance."""
+    system = generation_system + "\n\n" + repair_instruction
     user = (
         generation_user
         + f"\n\nREPAIR TARGET\nSkill: {skill}\nWorkflow: {workflow}\nValidation errors:\n- "
@@ -746,7 +701,7 @@ class SmartH3LLM:
                     "FLOAT",
                     {"default": 15.0, "min": 0.01, "max": 3600.0, "step": 0.01},
                 ),
-                "visual_style": (list(_STYLES), {"default": "Auto"}),
+                "visual_style": (list(read_visual_styles()), {"default": "Auto"}),
                 "shot_count": (
                     "INT",
                     {"default": 0, "min": 0, "max": 100, "step": 1, "tooltip": "0 = Auto."},
@@ -799,6 +754,7 @@ class SmartH3LLM:
             "optional": {
                 "enabled": ("BOOLEAN", {"default": True, "label_on": "Enabled", "label_off": "Disabled"}),
                 "clear_vram_before_load": CLEAR_VRAM_INPUT,
+                "megapixels": MEGAPIXELS_INPUT,
                 # Updated by the frontend on re-enable to invalidate older cached generations.
                 "generation_revision": ("INT", {"default": 0, "min": 0, "max": 9007199254740991}),
                 "image_1": ("IMAGE",),
@@ -868,11 +824,13 @@ class SmartH3LLM:
         generation_revision: int = 0,
         clear_vram_before_load: bool = False,
         max_frames: int = 0,
+        megapixels: float = DEFAULT_MEGAPIXELS,
     ):
         if not enabled:
             return "disabled"
         return (
             generation_revision,
+            megapixels,
             max_frames,
             clear_vram_before_load,
             model_folder,
@@ -887,6 +845,8 @@ class SmartH3LLM:
             verbatim_dialogue,
             float(video_duration),
             visual_style,
+            visual_style_text(visual_style),
+            tuple(read_system_prompts().values()),
             int(shot_count),
             audio_usage,
             int(max_tokens),
@@ -939,9 +899,11 @@ class SmartH3LLM:
         generation_revision: int = 0,
         clear_vram_before_load: bool = False,
         max_frames: int = 0,
+        megapixels: float = DEFAULT_MEGAPIXELS,
     ):
         if not enabled:
             return (None, None)
+        system_prompts = read_system_prompts()
         replacement_pairs = _parse_output_replacements(find_replace)
         skill = "ref2VA" if skill == "ref2VA" else "base"
         workflow = base_workflow if base_workflow in _BASE_WORKFLOWS else "T2VA"
@@ -961,9 +923,9 @@ class SmartH3LLM:
             if skill == "ref2VA"
             else []
         )
-        pil_images = [_comfy_image_to_pil(image) for image in active_tensors]
+        pil_images = [_comfy_image_to_pil(image, megapixels) for image in active_tensors]
         pil_video = (
-            _comfy_batch_to_pils(video, max_frames or int(video.shape[0])) if video is not None else None
+            _comfy_batch_to_pils(video, max_frames or int(video.shape[0]), megapixels) if video is not None else None
         )
         use_audio = audio is not None and audio_usage != "Ignore"
         audio_waveform, audio_duration = _prepare_comfy_audio(audio if use_audio else None)
@@ -1026,7 +988,7 @@ class SmartH3LLM:
             raise ValueError("SmartH3LLM: unknown backend.")
         try:
             analysis = generate(
-                system_prompt=system_with_file(_analysis_system_prompt()),
+                system_prompt=system_with_file(system_prompts["analysis"]),
                 user_prompt=_analysis_user_prompt(inventory, prompt),
                 max_tokens=int(max_tokens),
                 pil_images=pil_images,
@@ -1036,7 +998,7 @@ class SmartH3LLM:
                 do_sample=False,
                 enable_thinking=bool(enable_thinking),
             ).strip()
-            generation_system = system_with_file(_generation_system_prompt(skill, workflow))
+            generation_system = system_with_file(_generation_system_prompt(skill, workflow, system_prompts))
             generation_user = _generation_user_prompt(
                 skill,
                 workflow,
@@ -1090,6 +1052,7 @@ class SmartH3LLM:
                     verbatim_dialogue,
                     generation_system,
                     generation_user,
+                    system_prompts["repair"],
                 )
                 cleaned = _sanitize_output(
                     generate(

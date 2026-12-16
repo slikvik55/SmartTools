@@ -33,6 +33,7 @@ LatentAnchor and the original Motion Context packs are not required.
 | Smart H3 Continuation Anchor | `SmartH3ContinuationAnchor` |
 | Smart H3 Project Continuation | `SmartH3ProjectContinuation` |
 | Smart Combine Latents To Video | `SmartH3CombineLatentsToVideo` |
+| Smart Project Clip | `SmartH3ProjectClip` |
 | Smart H3 Stream AV Extensions to VHS | `SmartH3StreamAVExtensionsToVHS` |
 
 These IDs differ from the original `MiniMaxH3…` IDs, so both versions can coexist
@@ -52,7 +53,7 @@ the Smart streaming node only.
   preserves the previous clip. Loaded tensors own their memory rather than
   retaining file-backed storage. If Windows reports access denied, the error
   includes the destination: close readers of that file, check folder permissions,
-  or choose a fresh prefix such as `h3_context/new_chain/clip`.
+  or choose a fresh prefix such as `SmartProjects/new_chain/clip`.
 - **Extract / Insert:** extract a context tail for refinement, protect its audio
   and exact seam tokens, then replace only the refined video tail. Feed Extract's
   `overlap_frames` into the streaming node's `video_overlap_frames`.
@@ -67,7 +68,8 @@ the Smart streaming node only.
   **Smart H3 Motion Context Save Latent**, connect the sampler output to `latent`
   and the project node's `filename_prefix` and `clip_index` to their matching inputs.
   Set a project name and render clip 1. It passes through with zero trim and
-  saves to `output/h3_context/<project>/clip_00001.safetensors`. Increment
+  saves to `output/SmartProjects/<project>/clip_00001.safetensors`. To resume
+  an older project, place its folder under `output/SmartProjects/`. Increment
   `clip_number` after each accepted render. Later clips load the previous slot
   for overlap. Set Project Continuation's `context_length` and Combine's
   `context_frames` to the same value throughout a project. Use **0** for
@@ -113,9 +115,18 @@ the Smart streaming node only.
   **Save Video** when you want a copy in your final destination.
   For previously saved clips, leave the path socket disconnected and enable the node.
   It combines every `clip_NNNNN.safetensors` slot in numeric order under
-  `output/h3_context/<project_name>/`, skipping gaps and auto-numbered attempts.
+  `output/SmartProjects/<project_name>/`, skipping gaps and auto-numbered attempts.
   A single clip also works. Set `context_frames` to the context length used for
-  generation. The combined video uses 24 fps.
+  generation. The combined video uses 24 fps. Connect `saved_latent_path` and
+  enable **Save Reference Clip** to save the current clip's final 48 frames and
+  audio as `clip_NNNNN_reference.mp4` on each workflow pass, including when
+  Combine is disabled. **Combine Now** assembles the project only. Short clips
+  save their full duration.
+- **Smart Project Clip** uses the same `project_name` and current `clip_number`
+  as Project Continuation. For clip 2, it loads `clip_00001_reference.mp4`.
+  Connect its `images` output to Smart H3 LLM's `video` input. Clip 1 supplies
+  no video reference. Set `max_frames` to sample evenly from first to last.
+  A value of 0 keeps every frame and 1 selects the middle frame.
 - **Stream AV Extensions to VHS** retains its workflow ID and sockets. Both nodes
   use the SmartTools FFmpeg encoder and work without VideoHelperSuite. The socket-based node supports generated starters or an existing video,
   1–64 extension sockets via **Update inputs**, seam blending, and optional colour
@@ -359,6 +370,8 @@ The optional `audio` input accepts a standard ComfyUI `AUDIO` dictionary, mixed 
 
 Uses either the same local Hugging Face model cache as Smart LLM or an OpenAI-compatible API to analyze references and produce a duration-aware prompt that follows the bundled [MiniMax H3 prompt-writing guides](h3_references/). It runs a factual media-analysis pass, generates the H3 prompt deterministically, validates its structure and timing, and makes up to two text-only repair attempts if needed.
 
+**Editing the system prompt.** Open [h3_prompt_config.json](h3_prompt_config.json) in the installed SmartTools folder. Under `system_prompts`, edit `generation` to change how the LLM writes every H3 prompt. The other entries control reference analysis (`analysis`), workflow-specific guidance (`base` and `ref2VA`), and corrections after validation (`repair`). Each entry accepts a string or a list of lines. The workflow sections use placeholders such as `{base_rules}` and `{ref_example}` to insert the bundled guides. Keep these placeholders to keep supplying those guides. The next enabled run picks up edits automatically. The validator still checks H3 field names, shot timing, and reference labels, so conflicting instructions can trigger repair attempts or a validation error.
+
 | Input | Notes |
 |--------|-------|
 | `backend` | **Local model** uses `model_folder`; **API** uses an OpenAI-compatible Chat Completions server, including Unsloth Desktop/Studio. Local attention and device controls apply only to Local model. |
@@ -376,7 +389,7 @@ Uses either the same local Hugging Face model cache as Smart LLM or an OpenAI-co
 | `find_replace` | Optional final-output edits, one `{starting words},{replacement text}` rule per line. Braces are delimiters and are not part of the matched/replacement text. Rules replace all literal, case-sensitive matches in line order, after H3 validation and before returning `h3_prompt`; `analysis` is unchanged. Empty replacement `{}` deletes matches. Blank lines are ignored; malformed rules report their line number before inference. |
 | `verbatim_dialogue` | Optional dialogue/lyrics to preserve exactly inside H3 `<d>` blocks. |
 | `video_duration` | Exact target duration in seconds (default **15.00**); controls final-frame alignment and valid cut range. |
-| `visual_style` | SmartTools prompt preset. **Mobile phone** asks for handheld framing, available light, and small focus or exposure adjustments. |
+| `visual_style` | Style from [`h3_prompt_config.json`](h3_prompt_config.json). Edit the text or add a named entry under `visual_styles`, then reload the ComfyUI page to repopulate the dropdown. **Mobile phone** uses handheld framing, available light, and steady focus. |
 | `shot_count` | **0** lets the model choose; a positive value is validated as an exact shot count. |
 | `audio_usage` | Infer from prompt, copy/reuse, reference only, or ignore connected audio. |
 | `max_tokens` | Output budget for each analysis, generation, and repair pass; default **4096**. **0** removes the node-imposed limit; EOS, model context capacity, and API server limits still apply. |
@@ -385,6 +398,7 @@ Uses either the same local Hugging Face model cache as Smart LLM or an OpenAI-co
 | `image_1`…`image_4` | Optional still references. Base workflows use only their prescribed sockets; ref2VA numbers connected images densely. |
 | `video` | Optional `IMAGE` frame batch. Frames are analyzed in input order. IMAGE batches carry no source timestamps. |
 | `max_frames` | Maximum video frames analyzed by either backend. The default of 0 keeps all frames. Use 1 for the middle frame or 2 and above to sample evenly across the clip, including both ends. |
+| `megapixels` | In Smart LLM and Smart H3 LLM, caps each input image and video frame at 0.3 megapixels by default before passing it to the local processor or API. Preserves aspect ratio and leaves smaller inputs at their original size. Set to 0 to keep full resolution. |
 | `audio` | Optional standard `AUDIO` dictionary, directly connectable from VideoHelperSuite **Load Audio**. |
 
 For Unsloth, load the model in Desktop/Studio and create a key in **Settings → API**, then set **backend = API**, enter the server URL and key, click **Fetch API models**, and choose the model (or select **(Auto)** when exactly one model is exposed). See [Unsloth's API guide](https://unsloth.ai/docs/basics/api). The selected model/server must support images for stills and video, and OpenAI-style `input_audio` for connected audio. API video is sent as a sequence of lossless PNG image parts containing the selected frames; no native video upload or fabricated timing is used. Large batches remain subject to the server's request/context capacity. Saved nodes from the previous layout migrate their widget values when loaded; obsolete video sampling controls are discarded.

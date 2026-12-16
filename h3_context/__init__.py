@@ -10,10 +10,11 @@ from .h3_mc_core import SmartH3GeneratedAVMaskedContext
 from .h3_mc_latent_io import SmartH3MotionContextLoadLatent, SmartH3MotionContextSaveLatent
 from .h3_mc_streaming import SmartH3StreamAVExtensionsToVHS
 from .h3_project_continuation import SmartH3ProjectContinuation
-from .h3_project_video import SmartH3CombineLatentsToVideo
+from .h3_project_video import SmartH3CombineLatentsToVideo, SmartH3ProjectClip
 
 
 NODE_CLASS_MAPPINGS = {
+    "SmartH3ProjectClip": SmartH3ProjectClip,
     "SmartH3CombineLatentsToVideo": SmartH3CombineLatentsToVideo,
     "SmartH3ProjectContinuation": SmartH3ProjectContinuation,
     "SmartH3ContinuationAnchor": SmartH3ContinuationAnchor,
@@ -27,6 +28,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "SmartH3ProjectClip": "Smart Project Clip",
     "SmartH3CombineLatentsToVideo": "Smart Combine Latents To Video",
     "SmartH3ProjectContinuation": "Smart H3 Project Continuation",
     "SmartH3ContinuationAnchor": "Smart H3 Continuation Anchor",

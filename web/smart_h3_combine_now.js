@@ -17,7 +17,7 @@ function graphNode(graph, id) {
 function manualPrompt(serialized, id, graph) {
     const output = {};
     const source = serialized[id];
-    output[id] = { ...source, inputs: { ...source.inputs, enabled: true, saved_latent_path: "" } };
+    output[id] = { ...source, inputs: { ...source.inputs, enabled: true, saved_latent_path: "", save_reference_clip: false } };
     const previews = new Map();
     for (const [key, node] of Object.entries(serialized)) {
         const path = node.inputs.video_path;
