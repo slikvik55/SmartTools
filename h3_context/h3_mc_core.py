@@ -387,7 +387,8 @@ class SmartH3GeneratedAVMaskedContext:
         "region denoises."
     )
 
-    def prepare(self, latent, source_latent, context_length=39, audio_feather_ticks=8, *, allow_short_context=False):
+    def prepare(self, latent, source_latent, context_length=39, audio_feather_ticks=8, *,
+                allow_short_context=False, drop_last=0):
         _require_h3_mask_support()
         target_video, target_audio = _streams_from_latent(latent)
         source_video, source_audio = _streams_from_latent(source_latent)
@@ -410,6 +411,9 @@ class SmartH3GeneratedAVMaskedContext:
         # latent steps, so the source tail starts at the same temporal phase as
         # the target prefix. Direct slicing is therefore phase-aligned.
         video_steps = 2 + 5 * ((n - 5) // 17)
+        if drop_last < 0 or drop_last % 17 or drop_last > n - 5:
+            raise ValueError(f"drop_last must be a multiple of 17 and leave at least 5 of the {n} overlap frames held.")
+        held_steps = video_steps - 5 * (drop_last // 17)
         if _pixel_frames(video_steps) != n:
             raise RuntimeError(
                 "h3_masked_extension: internal H3 context mapping failed for %d frames" % n
@@ -449,7 +453,7 @@ class SmartH3GeneratedAVMaskedContext:
 
         out_video = target_video.clone()
         out_audio = target_audio.clone()
-        out_video[:, :, :video_steps] = source_video[:, :, -video_steps:].to(
+        out_video[:, :, :held_steps] = source_video[:, :, -video_steps:][:, :, :held_steps].to(
             device=out_video.device, dtype=out_video.dtype
         )
         out_audio[..., :audio_steps] = source_audio[..., -audio_steps:].to(
@@ -464,7 +468,7 @@ class SmartH3GeneratedAVMaskedContext:
             (1, 1, int(out_audio.shape[2]), int(out_audio.shape[3])),
             device=out_audio.device, dtype=torch.float32,
         )
-        video_mask[:, :, :video_steps] = 0.0
+        video_mask[:, :, :held_steps] = 0.0
         _apply_audio_context_feather(audio_mask, audio_steps, audio_feather_ticks)
 
         out = latent.copy()
@@ -472,8 +476,8 @@ class SmartH3GeneratedAVMaskedContext:
         out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
 
         _LOG.info(
-            "h3_masked_extension: latent->latent AV continuation protected %d frames = %d video steps / %d audio steps; audio feather %d ticks; target %d frames",
-            n, video_steps, audio_steps, max(0, min(int(audio_feather_ticks), audio_steps)), target_frames,
+            "h3_masked_extension: %d-frame AV overlap, %d video frames held (%d latent steps), %d audio steps before feather; target %d frames",
+            n, n - drop_last, held_steps, audio_steps, target_frames,
         )
         return (out, n)
 

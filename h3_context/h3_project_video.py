@@ -1,5 +1,6 @@
 """Stream the accepted H3 clip slots of a project to a single video."""
 
+import json
 import os
 import re
 import tempfile
@@ -176,6 +177,7 @@ class SmartH3CombineLatentsToVideo:
             raise ValueError(f"Saved latent {saved_latent_path!r} is outside the numbered clip slots for project {project_name!r}.")
         stamps = [_stamp(path) for path in paths]
         raw = []
+        saved_overlaps = []
         resolution = None
         for path in paths:
             with safe_open(str(path), framework="pt", device="cpu") as file:
@@ -186,6 +188,8 @@ class SmartH3CombineLatentsToVideo:
                     raise ValueError(f"Incompatible video latent shape {shape} in {path}.")
                 resolution = shape[-2:]
                 raw.append(stream._pixel_frames(shape[-3]))
+                saved_overlap = (file.metadata() or {}).get("smart_h3_overlap")
+                saved_overlaps.append(json.loads(saved_overlap) if saved_overlap else None)
 
         def read(index, key):
             path = paths[index]
@@ -201,9 +205,17 @@ class SmartH3CombineLatentsToVideo:
                 return tensor
 
         contexts = [0] * len(raw)
-        if context_frames != 0:
-            contexts[1:] = [stream._snap_av_context_length(context_frames, previous, current, allow_short_context=True)
-                            for previous, current in zip(raw, raw[1:])]
+        releases = [0] * len(raw)
+        for i in range(1, len(raw)):
+            if saved_overlaps[i] is not None:
+                context, released = saved_overlaps[i]
+                if (not 0 < released <= context - 5 or released % 17
+                        or context >= min(raw[i - 1], raw[i])):
+                    raise ValueError(f"Invalid saved overlap on {paths[i].name}.")
+                contexts[i], releases[i] = context, released
+            elif context_frames:
+                contexts[i] = stream._snap_av_context_length(
+                    context_frames, raw[i - 1], raw[i], allow_short_context=True)
         audio = stream._assemble_av_audio(
             audio_vae, "generated", raw[0], read(0, "audio"), None,
             ((None, read(i, "audio")) for i in range(1, len(paths))), raw[1:], contexts[1:])
@@ -211,11 +223,12 @@ class SmartH3CombineLatentsToVideo:
         def frames():
             videos = (read(i, "video") for i in range(len(paths)))
             decoded = stream._generated_frame_generator(
-                video_vae, videos, raw, contexts, video_overlap_frames, "Smart Combine Latents To Video")
+                video_vae, videos, raw, contexts, video_overlap_frames, "Smart Combine Latents To Video", releases)
             if colour_anchor:
+                joins = [join - release for join, release in zip(stream.join_positions(raw, contexts), releases[1:])]
                 return stream.SeamColourCorrector(
-                    stream.join_positions(raw, contexts),
-                    overlaps=stream._seam_overlaps(raw, contexts, video_overlap_frames)[1:],
+                    joins,
+                    overlaps=stream._seam_overlaps(raw, contexts, video_overlap_frames, releases)[1:],
                     strength=colour_strength).stream(decoded)
             return decoded
 

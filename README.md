@@ -80,10 +80,23 @@ the Smart streaming node only.
   matches 65 audio ticks exactly. Short contexts of 5 or 22 frames copy the nearest
   8 or 37 ticks respectively, an 8.33 ms difference at the seam. Combine places
   each clip's audio on the absolute 24 fps video timeline to avoid cumulative drift.
-  `anchor_clip` selects the earlier saved clip used for colour and
-  texture (default 1). For example, if clip 5 establishes a new scene, keep
-  `anchor_clip = 5` from clip 6 onward. Choose `disabled` or strength 0
-  for masking alone. Re-rendering the same number replaces that clip's saved slot.
+  `clip_mode` selects **Keystone**, **Keystone Attention**, **Full Anchor**,
+  **Contrast Only**, or **Disabled**. The Keystone modes are built into
+  SmartTools and adapt the implementation from
+  [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite).
+  Both use the first frame of `anchor_clip` (default 1) during sampling and
+  restore the carried frame in the output. Keystone Attention also shifts
+  attention toward that frame, with a default balance of 10. Full Anchor and
+  Contrast Only use statistics from the selected clip's tail and use
+  `strength`. Disabled uses the overlap alone.
+  With Keystone, connect the sampler's regular `output` to Save Latent so
+  the saved clip includes the restored carried frame.
+  With `context_length = 39` and `drop_last = 17`, H3 holds the first 22
+  picture frames and regenerates the last 17. Save the full sampler output.
+  Save Latent records the release in the clip file, and Combine uses the
+  regenerated portion from the new clip while retaining the full audio overlap
+  and timeline duration. Leave `drop_last = 0` to hold the full video overlap.
+  Re-rendering the same number replaces that clip's saved slot.
 - **Continuation Anchor** reduces colour and texture drift during sampling. For
   clip 1, feed the starter latent into `masked_latent`. When the latent has
   no noise mask, the node passes the model and latent through automatically

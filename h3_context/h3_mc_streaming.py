@@ -123,21 +123,23 @@ def _yield_segments_and_hold(segments, hold_frames):
     return tail.contiguous()
 
 
-def _seam_overlaps(raw_frames, contexts, overlap):
+def _seam_overlaps(raw_frames, contexts, overlap, releases=None):
     """Return overlap frames for each seam using the existing assembler rules."""
     overlaps = [0] * len(raw_frames)
     write_frame = int(raw_frames[0])
     overlap = max(0, int(overlap))
     for i in range(1, len(raw_frames)):
-        ov = min(overlap, int(contexts[i]), write_frame)
+        released = releases[i] if releases is not None else 0
+        ov = min(overlap, int(contexts[i]) - released, write_frame - released)
         overlaps[i] = ov
         write_frame += int(raw_frames[i]) - int(contexts[i])
     return overlaps
 
 
-def _generated_frame_generator(video_vae, videos, raw_frames, contexts, overlap, log_prefix):
+def _generated_frame_generator(video_vae, videos, raw_frames, contexts, overlap, log_prefix, releases=None):
     """Stream generated H3 clips with the same seam math as the old full buffer."""
-    seam_ovs = _seam_overlaps(raw_frames, contexts, overlap)
+    releases = releases if releases is not None else [0] * len(raw_frames)
+    seam_ovs = _seam_overlaps(raw_frames, contexts, overlap, releases)
     tail = None
 
     for i, video_latent in enumerate(videos):
@@ -151,8 +153,11 @@ def _generated_frame_generator(video_vae, videos, raw_frames, contexts, overlap,
         if i == 0:
             segments = [decoded]
         else:
-            ctx = int(contexts[i])
+            released = releases[i]
+            ctx = int(contexts[i]) - released
             ov = int(seam_ovs[i])
+            if released:
+                tail = tail[:-released]
             if ov > 0:
                 if tail is None or int(tail.shape[0]) != ov:
                     raise RuntimeError(
@@ -170,7 +175,7 @@ def _generated_frame_generator(video_vae, videos, raw_frames, contexts, overlap,
                 segments = [decoded[ctx:]]
                 tail = None
 
-        next_hold = int(seam_ovs[i + 1]) if i + 1 < len(raw_frames) else 0
+        next_hold = seam_ovs[i + 1] + releases[i + 1] if i + 1 < len(raw_frames) else 0
         new_tail = yield from _yield_segments_and_hold(segments, next_hold)
         tail = new_tail
         del decoded, segments, new_tail

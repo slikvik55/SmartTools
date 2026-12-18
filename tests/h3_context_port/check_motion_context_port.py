@@ -379,6 +379,67 @@ def _combine_marked_project(context, video_steps, audio_ticks):
     return frames, wave
 
 
+@mock.patch.object(stream, "_encode_stream", capture_stream)
+def test_project_released_overlap_uses_new_video_and_original_audio_clock():
+    name = "Released overlap"
+    node = pkg.SmartH3ProjectContinuation()
+    save = io.SmartH3MotionContextSaveLatent().save
+    target = clip(T=42, A=235)
+    target["samples"][0].fill_(-2)
+    _, first, _, prefix, slot = node.prepare(None, target, name, 1)
+    save(first, prefix, slot)
+    next_clip = clip(T=42, A=235)
+    next_clip["samples"][0].fill_(2)
+    _, second, trim, prefix, slot = node.prepare(None, next_clip, name, 2, clip_mode="Disabled", drop_last=17)
+    assert trim == 39
+    video_mask, audio_mask = second["noise_mask"].unbind()
+    assert torch.all(video_mask[:, :, :7] == 0) and torch.all(video_mask[:, :, 7:] == 1)
+    video, audio = core._streams_from_latent(second)
+    torch.testing.assert_close(video[:, :, :7], target["samples"][0][:, :, -12:-5])
+    torch.testing.assert_close(video[:, :, 7:], next_clip["samples"][0][:, :, 7:])
+    torch.testing.assert_close(audio[..., :65], target["samples"][1][..., -65:])
+    save(second, prefix, slot)
+    pkg.SmartH3CombineLatentsToVideo().combine(_VideoVAE(), _AudioVAE(), name)
+    frames = capture_stream.last["frames"]
+    assert frames.shape[0] == 243
+    assert torch.all(frames[:124] < 0.2) and torch.all(frames[124:] > 0.8)
+    assert capture_stream.last["audio"]["waveform"].shape[-1] == 243 * 2000
+
+
+def test_project_keystone_grafts_and_restores_without_geiru():
+    node = pkg.SmartH3ProjectContinuation()
+    name = "Keystone project"
+    class Model:
+        def clone(self):
+            return Model()
+
+        def add_wrapper_with_key(self, kind, key, wrapper):
+            self.restore = wrapper
+
+    model = Model()
+    _, first, _, prefix, slot = node.prepare(model, clip(), name, 1, clip_mode="Keystone")
+    io.SmartH3MotionContextSaveLatent().save(first, prefix, slot)
+    previous = clip()
+    io.SmartH3MotionContextSaveLatent().save(previous, prefix, 2)
+    attention = mock.Mock(side_effect=lambda model, context, balance: (model,))
+    extensions = types.SimpleNamespace(WrappersMP=types.SimpleNamespace(OUTER_SAMPLE=object()))
+    with mock.patch.dict(sys.modules, {
+        "comfy.patcher_extension": extensions,
+        pkg.__name__ + ".h3_keystone_attention": types.SimpleNamespace(patch_keystone_attention=attention),
+    }):
+        for mode in ("Keystone", "Keystone Attention"):
+            patched, prepared, *_ = node.prepare(model, clip(), name, 3, clip_mode=mode, drop_last=17)
+            grafted, audio = prepared["samples"].unbind()
+            torch.testing.assert_close(grafted[:, :, :1], first["samples"][0][:, :, :1])
+            restored, restored_audio = patched.restore(lambda: prepared["samples"]).unbind()
+            torch.testing.assert_close(restored[:, :, :7], previous["samples"][0][:, :, -12:-5])
+            torch.testing.assert_close(restored[:, :, 7:], grafted[:, :, 7:])
+            assert restored_audio is audio
+    attention.assert_called_once()
+    assert attention.call_args.args[1:] == (
+        {"clown_keyframe_slots": [0], "geiru_held_latents": list(range(7))}, 10.0)
+
+
 def test_project_context_audio_sync_across_five_clips():
     for context, video_steps, audio_ticks in ((39, 12, 65), (5, 2, 8), (22, 7, 37)):
         _combine_marked_project(context, video_steps, audio_ticks)
