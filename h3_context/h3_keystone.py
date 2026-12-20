@@ -19,7 +19,7 @@ def apply_keystone(model, latent, reference, with_attention, balance):
     source, _ = _streams_from_latent(reference)
     if source.shape[2] < 1 or source[:, :, :1].shape != video[:, :, :1].shape:
         raise ValueError("The Keystone source must match the target H3 video latent geometry.")
-    held = _prefix_length(latent, video.shape)
+    held = _prefix_length(latent, video.shape) if "noise_mask" in latent else 0
     av_shapes = (video.shape, audio.shape)
     first = video[:, :, :1].clone()
     grafted = video.clone()

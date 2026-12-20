@@ -669,6 +669,7 @@ def _generate_text(
     audio_waveform: torch.Tensor | None = None,
     do_sample: bool | None = None,
     enable_thinking: bool = False,
+    temperature: float | None = None,
 ) -> str:
     """Run one shared local multimodal generation pass and decode only new tokens."""
     _throw_if_interrupted()
@@ -701,6 +702,10 @@ def _generate_text(
         gen_kw.update(max_new_tokens=None, max_length=sys.maxsize)
     if do_sample is not None:
         gen_kw["do_sample"] = bool(do_sample)
+    if temperature is not None:
+        gen_kw["do_sample"] = temperature > 0
+        if temperature > 0:
+            gen_kw["temperature"] = float(temperature)
     stop = _generation_stopping_criteria()
     if stop is not None:
         gen_kw["stopping_criteria"] = stop

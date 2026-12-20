@@ -37,7 +37,7 @@ _CLIP_COMMIT_LOCK = Lock()
 PROJECT_ROOT = "SmartProjects"
 
 
-def _save_latent_file(tensors, path, prompt_text=None, overlap=None):
+def _save_latent_file(tensors, path, prompt_text=None, overlap=None, extra_metadata=None):
     """Finish serialization before replacing a clip slot, preserving it on failure.
 
     Replacing a directory entry also avoids opening an existing file for writing
@@ -51,6 +51,8 @@ def _save_latent_file(tensors, path, prompt_text=None, overlap=None):
         metadata = {"format": "h3_motion_context_av_v1"}
         if overlap is not None:
             metadata["smart_h3_overlap"] = json.dumps(overlap)
+        if extra_metadata:
+            metadata.update({key: json.dumps(value) for key, value in extra_metadata.items()})
         _st_save(tensors, temporary_path, metadata=metadata)
         with _CLIP_COMMIT_LOCK:
             if prompt_text is None:
@@ -255,7 +257,9 @@ class SmartH3MotionContextSaveLatent:
         else:
             path = os.path.join(folder, "%s_%05d_.safetensors"
                                 % (filename, counter))
-        _save_latent_file({"video": video, "audio": audio}, path, prompt_text, latent.get("smart_h3_overlap"))
+        extra = {"smart_h3_anchor_clip": latent["smart_h3_anchor_clip"]} if "smart_h3_anchor_clip" in latent else {}
+        _save_latent_file({"video": video, "audio": audio}, path, prompt_text,
+                          latent.get("smart_h3_overlap"), extra)
         _LOG.info("h3_motion_context: saved AV latent to %s (video %s, "
                   "audio %s)", path, tuple(video.shape), tuple(audio.shape))
         return (path,)

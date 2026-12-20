@@ -50,6 +50,7 @@ from .SmartH3Prompt import (
 from .h3_context import (
     NODE_CLASS_MAPPINGS as SMART_H3_CONTEXT_CLASS_MAPPINGS,
     NODE_DISPLAY_NAME_MAPPINGS as SMART_H3_CONTEXT_DISPLAY_MAPPINGS,
+    register_chain_settings_routes,
 )
 
 # Merge all nodes' mappings into a single dict for ComfyUI
@@ -82,5 +83,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 }
 
 WEB_DIRECTORY = os.path.join(os.path.dirname(__file__), "web")
+
+register_chain_settings_routes()
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

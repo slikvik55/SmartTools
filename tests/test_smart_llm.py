@@ -18,6 +18,32 @@ def inputs(**overrides):
 
 
 class SmartLLMTests(unittest.TestCase):
+    def test_h3_temperature_controls_local_sampling_and_api_payload(self):
+        schema = h3.SmartH3LLM.INPUT_TYPES()
+        for removed in ("verbatim_dialogue", "find_replace", "generation_revision", "refresh_token"):
+            self.assertNotIn(removed, schema["required"] | schema["optional"])
+        self.assertEqual(schema["optional"]["temperature"][1]["default"], 0)
+        processor = mock.Mock()
+        processor.tokenizer.decode.return_value = "done"
+        for temperature in (0, 0.7):
+            model = mock.Mock()
+            model.parameters.return_value = iter([torch.zeros(1)])
+            model.generate.return_value = torch.tensor([[1, 2, 3]])
+            with mock.patch.object(llm, "_prepare_processor_inputs", return_value={"input_ids": torch.tensor([[1, 2]])}), mock.patch.object(
+                llm, "_generation_stopping_criteria", return_value=None,
+            ), mock.patch.object(llm, "_throw_if_interrupted"):
+                llm._generate_text(model, processor, "system", "request", 100, temperature=temperature)
+            self.assertEqual(model.generate.call_args.kwargs["do_sample"], temperature > 0)
+            if temperature > 0:
+                self.assertEqual(model.generate.call_args.kwargs["temperature"], temperature)
+            else:
+                self.assertNotIn("temperature", model.generate.call_args.kwargs)
+            response = {"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}]}
+            with mock.patch.object(llm.h3_api, "_request", return_value=response) as request:
+                llm.h3_api.generate("http://test/v1", "model", "key", system_prompt="system", user_prompt="request",
+                                    max_tokens=100, temperature=temperature)
+            self.assertEqual(request.call_args.args[3]["temperature"], temperature)
+
     def test_clear_vram_before_reusing_local_llm(self):
         key = ("model", "sdpa", "cuda")
         cached = {"model": object(), "processor": object()}
@@ -60,7 +86,8 @@ class SmartLLMTests(unittest.TestCase):
         for node in (llm.SmartLLM, h3.SmartH3LLM):
             with self.subTest(node=node.DISPLAY_NAME):
                 args = {name: spec[1]["default"] for name, spec in node.INPUT_TYPES()["required"].items()}
-                self.assertNotEqual(node.IS_CHANGED(**args), node.IS_CHANGED(**args, generation_revision=1))
+                changed = {**args, "prompt": "Edited request"} if node is h3.SmartH3LLM else {**args, "generation_revision": 1}
+                self.assertNotEqual(node.IS_CHANGED(**args), node.IS_CHANGED(**changed))
                 args.update(enabled=False, prompt_file="missing.md", find_replace="invalid")
                 self.assertEqual(node.IS_CHANGED(**args), "disabled")
                 outputs = node().run(**args)

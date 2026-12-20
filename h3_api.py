@@ -192,7 +192,7 @@ def _image_part(image):
 
 def generate(root, model, key, *, system_prompt, user_prompt, max_tokens,
              pil_images=None, pil_video=None, audio_waveform=None,
-             enable_thinking=False, **_kwargs):
+             enable_thinking=False, temperature=0.0, **_kwargs):
     content = [_image_part(image) for image in (pil_images or [])]
     if pil_video:
         content.append({"type": "text", "text": (
@@ -213,7 +213,7 @@ def generate(root, model, key, *, system_prompt, user_prompt, max_tokens,
         }})
     content.append({"type": "text", "text": user_prompt})
     payload = {
-        "model": model, "stream": False, "temperature": 0,
+        "model": model, "stream": False, "temperature": float(temperature),
         "messages": [{"role": "system", "content": system_prompt},
                      {"role": "user", "content": content}],
         "chat_template_kwargs": {"enable_thinking": bool(enable_thinking)},

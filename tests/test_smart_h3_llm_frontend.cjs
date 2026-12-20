@@ -32,12 +32,14 @@ async function main() {
         "attn_implementation", "unload_model", "device_placement", "enable_thinking"];
     class Node {
         constructor() {
-            this.widgets = ["enabled", "clear_vram_before_load", "megapixels", "generation_revision", ...names.filter(name => name !== "prompt"), "find_replace", "max_frames", "prompt"]
+            this.widgets = ["enabled", "clear_vram_before_load", "megapixels", "temperature", ...names.filter(name => !["prompt", "verbatim_dialogue"].includes(name)), "max_frames", "prompt"]
                 .map(name => name === "api_model"
                     ? { name, value: "(Auto)", options: { values: ["(Auto)"] } }
                     : { name, value: "", options: {} });
+            this.inputs = [{ name: "image_1", link: 44 }, { name: "generation_revision" }, { name: "find_replace" }, { name: "verbatim_dialogue" }];
             this.onNodeCreated();
         }
+        removeInput(index) { this.inputs.splice(index, 1); }
         addWidget(type, name, value, callback, options) {
             const widget = { type, name, value, callback, options };
             this.widgets.push(widget);
@@ -51,34 +53,39 @@ async function main() {
         "Subject/reference", "Video editing", "my prompt", "my dialogue", 12, "Cinematic", 2,
         "Ignore", 4096, "sdpa", false, 30, 32, "cuda", false];
     node.onConfigure({ widgets_values: old });
+    assert.deepEqual(node.inputs.map(input => input.name), ["image_1"]);
+    assert.equal(node.inputs[0].link, 44);
     await node.refreshPromptFiles();
     assert.equal(widget("skill").value, "ref2VA");
-    assert.equal(widget("prompt").value, "my prompt");
+    assert(widget("prompt").value.includes("my prompt"));
+    assert(widget("prompt").value.includes("my dialogue"));
     assert.equal(widget("device_placement").value, "cuda");
     assert.equal(widget("backend").value, "Local model");
-    assert.equal(widget("find_replace").value, "");
+    assert.equal(widget("find_replace"), undefined);
+    assert.equal(widget("verbatim_dialogue"), undefined);
+    assert.equal(widget("generation_revision"), undefined);
+    assert.equal(widget("temperature").value, 0);
     assert.equal(node.widgets.at(-1).name, "prompt");
     assert.equal(widget("enabled").value, true);
     assert.equal(widget("clear_vram_before_load").value, false);
     assert.equal(node.widgets.indexOf(widget("clear_vram_before_load")) + 1, node.widgets.indexOf(widget("unload_model")));
     widget("clear_vram_before_load").value = true;
-    assert.equal(widget("generation_revision").value, 0);
+    assert.equal(widget("refresh_token"), undefined);
     assert.equal(widget("max_frames").value, 0);
     assert.equal(widget("megapixels").value, 0.3);
     widget("megapixels").value = 0.15;
     widget("max_frames").value = 8;
-    widget("enabled").callback(true);
-    assert(widget("generation_revision").value > 0);
+
     widget("enabled").value = false;
-    widget("find_replace").value = "{test1},{hello}";
+    widget("temperature").value = 0.7;
     const saved = { widgets_values: node.widgets.map(w => w.options.serialize === false ? null : w.value) };
     node.onSerialize(saved);
     const restored = new Node();
     restored.onConfigure(saved);
     assert.equal(restored.widgets.find(w => w.name === "max_frames").value, 8);
     assert.equal(restored.widgets.find(w => w.name === "megapixels").value, 0.15);
-    assert.equal(restored.widgets.find(w => w.name === "find_replace").value, "{test1},{hello}");
-    assert.equal(restored.widgets.find(w => w.name === "prompt").value, "my prompt");
+    assert.equal(restored.widgets.find(w => w.name === "temperature").value, 0.7);
+    assert(restored.widgets.find(w => w.name === "prompt").value.includes("my dialogue"));
     assert.equal(restored.widgets.find(w => w.name === "enabled").value, false);
     assert.equal(restored.widgets.find(w => w.name === "clear_vram_before_load").value, true);
     assert.equal(restored.widgets.at(-1).name, "prompt");
@@ -88,7 +95,7 @@ async function main() {
     assert(requests.at(-1).includes("folder=C%3A%2Fmy+guides"));
     assert.equal(widget("prompt_file").options.values[1], "guide.md");
     widget("prompt_file").value = "guide.md";
-    node.onConfigure({ widgets_values: names.map(name => widget(name).value) });
+    node.onConfigure({ widgets_values: names.map(name => widget(name)?.value ?? "") });
     await node.refreshPromptFiles();
     assert.equal(widget("prompt_file").value, "guide.md");
     files = ["None", "new.md"];
@@ -105,7 +112,7 @@ async function main() {
     modelList.callback(modelList.value);
     assert.equal(widget("api_model").value, "second-model");
     assert.equal(modelList.value, "second-model");
-    node.onConfigure({ widgets_values: names.map(name => widget(name).value) });
+    node.onConfigure({ widgets_values: names.map(name => widget(name)?.value ?? "") });
     assert.equal(modelList.value, "second-model");
     modelError = "Wrong key";
     await node.fetchApiModels();

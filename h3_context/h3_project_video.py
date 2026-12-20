@@ -44,7 +44,8 @@ class SmartH3ProjectClip:
             "optional": {"max_frames": ("INT", {
                 "default": 0, "min": 0, "max": 2147483647,
                 "tooltip": "0 keeps all frames. 1 picks the middle frame. Higher limits sample evenly from first to last.",
-            })},
+            }), "context_length": ("INT", {"default": 39, "min": 0, "max": 9999,
+                "tooltip": "0 skips the previous clip reference for a clean scene cut."})},
         }
 
     @staticmethod
@@ -54,8 +55,8 @@ class SmartH3ProjectClip:
         return _reference_path(_slot_path(_project_prefix(project_name), clip_number - 1))
 
     @classmethod
-    def IS_CHANGED(cls, project_name, clip_number, max_frames=0):
-        if clip_number == 1:
+    def IS_CHANGED(cls, project_name, clip_number, max_frames=0, context_length=39):
+        if clip_number == 1 or context_length == 0:
             return False
         if project_name is None or clip_number is None:
             return float("nan")
@@ -65,8 +66,8 @@ class SmartH3ProjectClip:
         except OSError:
             return float("nan")
 
-    def load(self, project_name, clip_number, max_frames=0):
-        if clip_number == 1:
+    def load(self, project_name, clip_number, max_frames=0, context_length=39):
+        if clip_number == 1 or context_length == 0:
             return (None,)
         path = self._previous_path(project_name, clip_number)
         if not path.is_file():
@@ -209,8 +210,11 @@ class SmartH3CombineLatentsToVideo:
         for i in range(1, len(raw)):
             if saved_overlaps[i] is not None:
                 context, released = saved_overlaps[i]
-                if (not 0 < released <= context - 5 or released % 17
-                        or context >= min(raw[i - 1], raw[i])):
+                if (type(context) is not int or type(released) is not int
+                        or (context, released) != (0, 0) and (
+                            context < 5 or (context - 5) % 17 or released < 0
+                            or released > context - 5 or released % 17
+                            or context >= min(raw[i - 1], raw[i]))):
                     raise ValueError(f"Invalid saved overlap on {paths[i].name}.")
                 contexts[i], releases[i] = context, released
             elif context_frames:

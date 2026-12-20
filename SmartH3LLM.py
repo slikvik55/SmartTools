@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import sys
 from pathlib import Path
@@ -28,10 +29,6 @@ from .SmartLLM import (
     _validate_model_folder,
 )
 
-from .llm_prompt_utils import (
-    parse_output_replacements as _parse_output_replacements,
-    apply_output_replacements as _apply_output_replacements,
-)
 from . import h3_api
 from .h3_prompt_files import read_prompt_file
 from .h3_visual_styles import read_system_prompts, read_visual_styles, visual_style_text
@@ -246,14 +243,13 @@ def _controls_text(
                 "Do not claim complete 1:1 reuse unless the described trim, continuation, or padding "
                 "makes that relationship valid."
             )
-    dialogue = verbatim_dialogue.strip() or "(none supplied)"
+    dialogue = ("\n- Verbatim dialogue/lyrics (copy every supplied line and punctuation exactly inside <d>):\n"
+                + verbatim_dialogue.strip()) if verbatim_dialogue.strip() else ""
     return f"""TARGET CONTROLS
 - Exact video duration: {duration} seconds.
 - Visual style: {style}.
 - Shot count: {shots}.
-- Audio usage: {audio_usage}. {audio_relation}
-- Verbatim dialogue/lyrics (copy every supplied line and punctuation exactly inside <d>):
-{dialogue}"""
+- Audio usage: {audio_usage}. {audio_relation}{dialogue}"""
 
 
 def _generation_system_prompt(skill: str, workflow: str, prompts: dict[str, str]) -> str:
@@ -621,7 +617,7 @@ def _repair_prompts(
         generation_user
         + f"\n\nREPAIR TARGET\nSkill: {skill}\nWorkflow: {workflow}\nValidation errors:\n- "
         + "\n- ".join(errors)
-        + f"\n\nVerbatim dialogue/lyrics:\n{verbatim_dialogue or '(none)'}"
+        + (f"\n\nVerbatim dialogue/lyrics:\n{verbatim_dialogue}" if verbatim_dialogue else "")
         + f"\n\nMalformed draft:\n{draft}"
     )
     return system, user
@@ -689,14 +685,6 @@ class SmartH3LLM:
                         "tooltip": "ref2VA only. How the connected source video is used.",
                     },
                 ),
-                "verbatim_dialogue": (
-                    "STRING",
-                    {
-                        "default": "",
-                        "multiline": True,
-                        "tooltip": "Dialogue or lyrics to preserve exactly, one passage per line.",
-                    },
-                ),
                 "video_duration": (
                     "FLOAT",
                     {"default": 15.0, "min": 0.01, "max": 3600.0, "step": 0.01},
@@ -736,13 +724,6 @@ class SmartH3LLM:
                         ),
                     },
                 ),
-                "find_replace": (
-                    "STRING",
-                    {
-                        "default": "", "multiline": True,
-                        "tooltip": "One {starting words},{replacement text} rule per line. Literal, case-sensitive replacements run in order on the final output after validation. Braces are delimiters; all matches are replaced. Use {} to delete text.",
-                    },
-                ),
                 "prompt": (
                     "STRING",
                     {
@@ -755,8 +736,8 @@ class SmartH3LLM:
                 "enabled": ("BOOLEAN", {"default": True, "label_on": "Enabled", "label_off": "Disabled"}),
                 "clear_vram_before_load": CLEAR_VRAM_INPUT,
                 "megapixels": MEGAPIXELS_INPUT,
-                # Updated by the frontend on re-enable to invalidate older cached generations.
-                "generation_revision": ("INT", {"default": 0, "min": 0, "max": 9007199254740991}),
+                "temperature": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 2.0, "step": 0.05,
+                    "tooltip": "0 uses greedy generation. Higher values allow more variation."}),
                 "image_1": ("IMAGE",),
                 "image_2": ("IMAGE",),
                 "image_3": ("IMAGE",),
@@ -797,7 +778,6 @@ class SmartH3LLM:
         ref_image_4_role: str,
         ref_video_role: str,
         prompt: str,
-        verbatim_dialogue: str,
         video_duration: float,
         visual_style: str,
         shot_count: int,
@@ -821,15 +801,16 @@ class SmartH3LLM:
         prompt_file: str = "None",
         find_replace: str = "",
         enabled: bool = True,
-        generation_revision: int = 0,
         clear_vram_before_load: bool = False,
         max_frames: int = 0,
         megapixels: float = DEFAULT_MEGAPIXELS,
+        temperature: float = 0.0,
+        verbatim_dialogue: str = "",
     ):
         if not enabled:
             return "disabled"
         return (
-            generation_revision,
+            float(temperature),
             megapixels,
             max_frames,
             clear_vram_before_load,
@@ -842,7 +823,6 @@ class SmartH3LLM:
             ref_image_4_role,
             ref_video_role,
             prompt,
-            verbatim_dialogue,
             float(video_duration),
             visual_style,
             visual_style_text(visual_style),
@@ -854,7 +834,7 @@ class SmartH3LLM:
             device_placement,
             bool(enable_thinking),
             bool(unload_model),
-            backend, api_url, api_model, api_key, prompt_folder, prompt_file, find_replace,
+            backend, api_url, api_model, api_key, prompt_folder, prompt_file,
             hashlib.sha256(read_prompt_file(prompt_folder, prompt_file).encode("utf-8")).hexdigest(),
             *(_image_tensor_cache_key(image) for image in (image_1, image_2, image_3, image_4)),
             _image_tensor_cache_key(video),
@@ -872,7 +852,6 @@ class SmartH3LLM:
         ref_image_4_role: str,
         ref_video_role: str,
         prompt: str,
-        verbatim_dialogue: str,
         video_duration: float,
         visual_style: str,
         shot_count: int,
@@ -896,15 +875,18 @@ class SmartH3LLM:
         prompt_file: str = "None",
         find_replace: str = "",
         enabled: bool = True,
-        generation_revision: int = 0,
         clear_vram_before_load: bool = False,
         max_frames: int = 0,
         megapixels: float = DEFAULT_MEGAPIXELS,
+        temperature: float = 0.0,
+        verbatim_dialogue: str = "",
     ):
         if not enabled:
             return (None, None)
         system_prompts = read_system_prompts()
-        replacement_pairs = _parse_output_replacements(find_replace)
+        verbatim_dialogue = ""
+        if not math.isfinite(temperature) or not 0 <= temperature <= 2:
+            raise ValueError("SmartH3LLM: temperature must be between 0 and 2.")
         skill = "ref2VA" if skill == "ref2VA" else "base"
         workflow = base_workflow if base_workflow in _BASE_WORKFLOWS else "T2VA"
         duration_text = _format_duration(video_duration)
@@ -973,7 +955,7 @@ class SmartH3LLM:
             root, remote_model = h3_api.resolve_model(api_url, api_key, "" if api_model == "(Auto)" else api_model)
             def generate(**kwargs):
                 _throw_if_interrupted()
-                result = h3_api.generate(root, remote_model, api_key, **kwargs)
+                result = h3_api.generate(root, remote_model, api_key, temperature=temperature, **kwargs)
                 _throw_if_interrupted()
                 return result
         elif backend == "Local model":
@@ -983,7 +965,7 @@ class SmartH3LLM:
             cache_key = (resolved, attn_norm, placement)
             model, processor = _load_model(resolved, attn_norm, placement, clear_vram_before_load=clear_vram_before_load)
             def generate(**kwargs):
-                return _generate_text(model, processor, **kwargs)
+                return _generate_text(model, processor, temperature=temperature, **kwargs)
         else:
             raise ValueError("SmartH3LLM: unknown backend.")
         try:
@@ -995,7 +977,7 @@ class SmartH3LLM:
                 pil_video=pil_video,
                 video_fps=None,
                 audio_waveform=audio_waveform,
-                do_sample=False,
+                do_sample=temperature > 0,
                 enable_thinking=bool(enable_thinking),
             ).strip()
             generation_system = system_with_file(_generation_system_prompt(skill, workflow, system_prompts))
@@ -1013,7 +995,7 @@ class SmartH3LLM:
                 system_prompt=generation_system,
                 user_prompt=generation_user,
                 max_tokens=int(max_tokens),
-                do_sample=False,
+                do_sample=temperature > 0,
                 enable_thinking=bool(enable_thinking),
             )
             cleaned = _sanitize_output(draft, skill)
@@ -1059,7 +1041,7 @@ class SmartH3LLM:
                         system_prompt=repair_system,
                         user_prompt=repair_user,
                         max_tokens=int(max_tokens),
-                        do_sample=False,
+                        do_sample=temperature > 0,
                         enable_thinking=bool(enable_thinking),
                     ),
                     skill,
@@ -1087,7 +1069,7 @@ class SmartH3LLM:
                     f"{max_repair_passes} repair passes:\n- "
                     + "\n- ".join(errors)
                 )
-            return _apply_output_replacements(cleaned, replacement_pairs), analysis
+            return cleaned, analysis
         finally:
             if unload_model:
                 if cache_key is not None:

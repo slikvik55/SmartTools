@@ -11,12 +11,20 @@ from .h3_mc_latent_io import SmartH3MotionContextLoadLatent, SmartH3MotionContex
 from .h3_mc_streaming import SmartH3StreamAVExtensionsToVHS
 from .h3_project_continuation import SmartH3ProjectContinuation
 from .h3_project_video import SmartH3CombineLatentsToVideo, SmartH3ProjectClip
+from .h3_ultimate_upscale import SmartH3UltimateUpscaleContinuation
+from .h3_project_upscale import SmartH3ProjectUpscale
+from .h3_upscale_benchmark import SmartH3UpscaleBenchmark
+from .h3_chain_settings import SmartH3ChainSettings, register_routes as register_chain_settings_routes
 
 
 NODE_CLASS_MAPPINGS = {
+    "SmartH3ChainSettings": SmartH3ChainSettings,
+    "SmartH3UpscaleBenchmark": SmartH3UpscaleBenchmark,
+    "SmartH3ProjectUpscale": SmartH3ProjectUpscale,
     "SmartH3ProjectClip": SmartH3ProjectClip,
     "SmartH3CombineLatentsToVideo": SmartH3CombineLatentsToVideo,
     "SmartH3ProjectContinuation": SmartH3ProjectContinuation,
+    "SmartH3UltimateUpscaleContinuation": SmartH3UltimateUpscaleContinuation,
     "SmartH3ContinuationAnchor": SmartH3ContinuationAnchor,
     "SmartH3LatentToAV": SmartH3LatentToAV,
     "SmartH3MotionContextLoadLatent": SmartH3MotionContextLoadLatent,
@@ -28,9 +36,13 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "SmartH3ChainSettings": "Smart Chain Settings",
+    "SmartH3UpscaleBenchmark": "Smart H3 Upscale Benchmark",
+    "SmartH3ProjectUpscale": "Smart H3 Project Upscale",
     "SmartH3ProjectClip": "Smart Project Clip",
     "SmartH3CombineLatentsToVideo": "Smart Combine Latents To Video",
     "SmartH3ProjectContinuation": "Smart H3 Project Continuation",
+    "SmartH3UltimateUpscaleContinuation": "Smart H3 Ultimate Upscale Continuation",
     "SmartH3ContinuationAnchor": "Smart H3 Continuation Anchor",
     "SmartH3LatentToAV": "Smart H3 Latent To AV",
     "SmartH3MotionContextLoadLatent": "Smart H3 Motion Context Load Latent",

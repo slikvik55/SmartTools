@@ -71,8 +71,10 @@ the Smart streaming node only.
   saves to `output/SmartProjects/<project>/clip_00001.safetensors`. To resume
   an older project, place its folder under `output/SmartProjects/`. Increment
   `clip_number` after each accepted render. Later clips load the previous slot
-  for overlap. Set Project Continuation's `context_length` and Combine's
-  `context_frames` to the same value throughout a project. Use **0** for
+  for overlap. For older latents without recorded context, set Combine's
+  `context_frames` to the context used for generation. New latents record their
+  own context, including zero-context cuts, so one project can mix cuts and
+  continuations. Use **0** for
   non-overlapping slices of a reference video. Each pass uses its incoming model
   and latent directly, skips continuation masking and anchoring, and still outputs
   the numbered slot for Save Latent. Combine joins the full saved clips end to end.
@@ -140,6 +142,31 @@ the Smart streaming node only.
   Connect its `images` output to Smart H3 LLM's `video` input. Clip 1 supplies
   no video reference. Set `max_frames` to sample evenly from first to last.
   A value of 0 keeps every frame and 1 selects the middle frame.
+  Its optional `context_length` input skips the previous reference when set to 0.
+- **Smart Chain Settings** puts project name, clip name/index, seed, context and
+  appearance anchor in one control panel. **Regenerate** enables the LLM
+  at the same index. Edit its request to generate new prompt text. **Rerun** keeps the editable Smart LoRA prompt at the
+  same index. **Continue** advances once and keeps the scene anchor. **Cut**
+  advances once, outputs zero context, and establishes the new scene anchor.
+  Use an action button before queueing another version. An unchanged queue reuses
+  cached results. The seed stays at its displayed value across actions and queues.
+  **New Seed** puts a new number in the seed box and remembers the preceding one.
+  **Previous Seed** restores that preceding seed, with project history available
+  after reload. Changes to generation settings such as LoRA strength refresh
+  an enabled LLM. Save/preview-only changes reuse the generated result.
+  Connect project, clip index, context and anchor to Project Continuation, seed to
+  RandomNoise, and run_llm to Smart H3 LLM's enabled.
+  API clients supply a seed and increment
+  the action_revision input when requesting another version.
+  Names and current control values are saved in
+  output/SmartProjects/<project_name>/chain_settings.json for convenient reload.
+  **Load saved clip settings** restores the selected clip's controls. Prompt saving
+  continues through Save Latent's existing prompt_text input. Cut and anchor
+  metadata are saved by Project Continuation independently of this panel.
+  The settings bundle and attempt/completion tracking have been removed. Existing
+  workflows automatically discard the retired bundle sockets when loaded.
+  Changing projects restores the selected clip, or starts at clip 1 for a new
+  project, and selects Regenerate. Clip 1 outputs zero context automatically.
 - **Stream AV Extensions to VHS** retains its workflow ID and sockets. Both nodes
   use the SmartTools FFmpeg encoder and work without VideoHelperSuite. The socket-based node supports generated starters or an existing video,
   1–64 extension sockets via **Update inputs**, seam blending, and optional colour
@@ -399,8 +426,7 @@ Uses either the same local Hugging Face model cache as Smart LLM or an OpenAI-co
 | `ref_image_1_role`…`ref_image_4_role` | ref2VA only: assign each image independently as Auto, subject/reference, first frame, intermediate keyframe, last frame, or storyboard/composition. A disconnected image's role is ignored. |
 | `ref_video_role` | ref2VA only: infer from the prompt, use the video for `reference generation`, treat it as a `video editing` source, or perform `video continuation`. |
 | `prompt` | Creative intent and desired use of references. Located at the bottom of the node, below its buttons, so the multiline box can grow when resizing. The base workflow does not need to be repeated here. |
-| `find_replace` | Optional final-output edits, one `{starting words},{replacement text}` rule per line. Braces are delimiters and are not part of the matched/replacement text. Rules replace all literal, case-sensitive matches in line order, after H3 validation and before returning `h3_prompt`; `analysis` is unchanged. Empty replacement `{}` deletes matches. Blank lines are ignored; malformed rules report their line number before inference. |
-| `verbatim_dialogue` | Optional dialogue/lyrics to preserve exactly inside H3 `<d>` blocks. |
+| `temperature` | Default **0**, using greedy generation for local models. Higher values enable sampling locally and are sent to the API server. Put dialogue directly in the prompt request. |
 | `video_duration` | Exact target duration in seconds (default **15.00**); controls final-frame alignment and valid cut range. |
 | `visual_style` | Style from [`h3_prompt_config.json`](h3_prompt_config.json). Edit the text or add a named entry under `visual_styles`, then reload the ComfyUI page to repopulate the dropdown. **Mobile phone** uses handheld framing, available light, and steady focus. |
 | `shot_count` | **0** lets the model choose; a positive value is validated as an exact shot count. |

@@ -12,12 +12,14 @@ app.registerExtension({
         nodeType.prototype.onNodeCreated = function () {
             const result = created?.apply(this, arguments);
             const enabled = this.widgets?.find(w => w.name === "enabled");
-            const generationRevision = this.widgets?.find(w => w.name === "generation_revision");
+            const generationRevision = !isH3 && this.widgets?.find(w => w.name === "generation_revision");
+            if (enabled) {
+                this.widgets.splice(this.widgets.indexOf(enabled), 1);
+                this.widgets.unshift(enabled);
+            }
             if (enabled && generationRevision) {
                 generationRevision.type = "hidden";
                 generationRevision.computeSize = () => [0, -4];
-                this.widgets.splice(this.widgets.indexOf(enabled), 1);
-                this.widgets.unshift(enabled);
                 const changed = enabled.callback;
                 enabled.callback = (...args) => {
                     changed?.apply(enabled, args);
@@ -166,12 +168,26 @@ app.registerExtension({
                     ? info[savedNamesKey]
                     : !isH3 ? smartLLMNames
                     : ["base", "ref2VA"].includes(values[1]) ? originalNames : apiNames;
-                const defaults = { enabled: true, generation_revision: 0, clear_vram_before_load: false, backend: "Local model", api_url: "http://localhost:8888/v1",
+                const defaults = { enabled: true, generation_revision: 0, temperature: 0, clear_vram_before_load: false, backend: "Local model", api_url: "http://localhost:8888/v1",
                     api_model: "", api_key: "", prompt_folder: "", prompt_file: "None", find_replace: "", max_frames: 0, megapixels: 0.3 };
                 for (const widget of this.widgets || []) {
                     const index = legacyNames.indexOf(widget.name);
                     if (index >= 0 && index < values.length) widget.value = values[index];
                     else if (Object.hasOwn(defaults, widget.name)) widget.value = defaults[widget.name];
+                }
+                if (isH3) {
+                    const dialogue = values[legacyNames.indexOf("verbatim_dialogue")];
+                    const prompt = this.widgets?.find(widget => widget.name === "prompt");
+                    if (prompt && typeof dialogue === "string" && dialogue.trim()) {
+                        prompt.value += `\n\nDialogue or lyrics to preserve exactly:\n${dialogue}`;
+                    }
+                }
+            }
+            if (isH3) {
+                for (let index = (this.inputs?.length ?? 0) - 1; index >= 0; index--) {
+                    if (["generation_revision", "refresh_token", "verbatim_dialogue", "find_replace"].includes(this.inputs[index].name)) {
+                        this.removeInput(index);
+                    }
                 }
             }
             this.syncApiModelList?.();

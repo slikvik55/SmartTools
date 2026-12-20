@@ -122,7 +122,10 @@ def test_pack_registration_preserves_existing_nodes_and_original_ids():
     spec = importlib.util.spec_from_file_location(package_name, root / "__init__.py", submodule_search_locations=[str(root)])
     full_pack = importlib.util.module_from_spec(spec)
     sys.modules[package_name] = full_pack
-    spec.loader.exec_module(full_pack)
+    routes = types.SimpleNamespace(get=lambda path: lambda fn: fn)
+    server = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=types.SimpleNamespace(routes=routes)))
+    with mock.patch.dict(sys.modules, {"server": server}):
+        spec.loader.exec_module(full_pack)
     assert len(full_pack.NODE_CLASS_MAPPINGS) == len(existing) + len(pkg.NODE_CLASS_MAPPINGS)
     assert all(full_pack.NODE_CLASS_MAPPINGS[key] is cls for key, cls in existing.items())
     assert set(pkg.NODE_CLASS_MAPPINGS) <= set(full_pack.NODE_CLASS_MAPPINGS)
@@ -438,6 +441,17 @@ def test_project_keystone_grafts_and_restores_without_geiru():
     attention.assert_called_once()
     assert attention.call_args.args[1:] == (
         {"clown_keyframe_slots": [0], "geiru_held_latents": list(range(7))}, 10.0)
+    # Later Ultimate Upscale chunks have no frozen prefix mask.
+    plain = clip()
+    with mock.patch.dict(sys.modules, {
+        "comfy.patcher_extension": extensions,
+        pkg.__name__ + ".h3_keystone_attention": types.SimpleNamespace(patch_keystone_attention=attention),
+    }):
+        keystone = importlib.import_module(pkg.__name__ + ".h3_keystone")
+        patched, prepared = keystone.apply_keystone(model, plain, first, True, 10)
+        restored, _ = patched.restore(lambda: prepared["samples"]).unbind()
+        torch.testing.assert_close(restored, plain["samples"][0])
+        assert attention.call_args.args[1]["geiru_held_latents"] == []
 
 
 def test_project_context_audio_sync_across_five_clips():
@@ -458,7 +472,8 @@ def test_zero_context_combines_three_independent_edits():
         assert continuation.IS_CHANGED(name, index, "full", 0.7, context_length=0) == ()
         out_model, out_latent, trim, prefix, slot = continuation.prepare(
             model, target, name, index, context_length=0)
-        assert out_model is model and out_latent is target and trim == 0 and slot == index
+        assert out_model is model and out_latent["samples"] is target["samples"] and trim == 0 and slot == index
+        assert out_latent["smart_h3_overlap"] == (0, 0)
         saved, = io.SmartH3MotionContextSaveLatent().save(out_latent, prefix, slot)
         video, audio = target["samples"]
         videos[index] = core._decode_h3_video_cpu(_VideoVAE(), video)
@@ -677,6 +692,300 @@ def test_anchor_weights_follow_separate_mean_and_detail_schedules():
     for progress, mean, detail in ((0, .7, .7), (.75, .7, .7), (.875, .6475, .525), (1, .595, .35)):
         actual_mean, actual_detail = math_module._schedule_weights(.7, progress)
         assert isclose(actual_mean, mean) and isclose(actual_detail, detail)
+
+
+def test_ultimate_upscale_locks_refined_prefix_before_sampling():
+    module = importlib.import_module(pkg.__name__ + ".h3_ultimate_upscale")
+    node = module.SmartH3UltimateUpscaleContinuation()
+    previous = clip(T=67, A=377)
+    source = clip(T=67, A=377)["samples"]
+    prefix = "SmartProjects/Chunked refine/clip"
+    io.SmartH3MotionContextSaveLatent().save(previous, prefix, 1)
+    backend = mock.Mock()
+    backend.compute_segments.return_value = ([(0, 0, 60, 204), (55, 187, 67, 226)], 226)
+    backend.audio_range.side_effect = lambda start, end: (round(start * 5 / 3), round(end * 5 / 3))
+    backend.upscale_latent.side_effect = lambda video, params: (video.clone(), None, None)
+
+    def sample(piece, *args):
+        video, audio = piece["samples"].tensors
+        if "noise_mask" in piece:
+            video_mask, audio_mask = piece["noise_mask"].tensors
+            assert torch.count_nonzero(video_mask[:, :, :12]) == 0
+            assert torch.count_nonzero(audio_mask[..., :65]) == 0
+            assert torch.equal(video[:, :, :12], previous["samples"][0][:, :, -12:])
+            assert torch.equal(audio[..., :65], previous["samples"][1][..., -65:])
+        return NT((video + 1, audio + 1))
+
+    backend.sample_piece.side_effect = sample
+    backend.temporal_append.side_effect = lambda v, a, cv, ca, i, k, f: (
+        (cv, ca) if i == 0 else (torch.cat((v[:, :, :k], cv), 2),
+                                 torch.cat((a[..., :round(f * 5 / 3)], ca), -1))
+    )
+    with mock.patch.object(module, "_ultimate_upscale", return_value=backend):
+        output, filename, index = node.refine(
+            object(), [], {"samples": NT(source)}, object(), object(), object(),
+            1.0, {}, {"chunk_length": 204, "temporal_overlap": 17, "anchor_strength": 0.999},
+            "Chunked refine", 2,
+        )
+    assert (filename, index) == (prefix, 2)
+    assert "noise_mask" not in backend.sample_piece.call_args_list[1].args[0]
+    assert backend.anchor_conditioning.call_count == 1
+    video, audio = output["samples"].tensors
+    assert torch.equal(video[:, :, :12], previous["samples"][0][:, :, -12:])
+    assert torch.equal(audio[..., :65], previous["samples"][1][..., -65:])
+    assert torch.equal(audio[..., 65:], source[1][..., 65:])
+
+    # Keystone must be applied to every chunk without losing the AV overlap mask.
+    anchor_model = object()
+    with mock.patch.object(module, "_ultimate_upscale", return_value=backend), mock.patch.object(
+        module, "apply_keystone", side_effect=lambda m, p, r, a, b: (anchor_model, p),
+    ) as keystone:
+        anchored, _, _ = node.refine(
+            object(), [], {"samples": NT(source)}, object(), object(), object(),
+            1.0, {}, {"chunk_length": 204, "temporal_overlap": 17, "anchor_strength": 0.999},
+            "Chunked refine", 2, clip_mode="Keystone Attention", keystone_balance=10,
+        )
+    assert keystone.call_count == 2
+    for call in keystone.call_args_list:
+        assert torch.equal(call.args[2]["samples"][0], previous["samples"][0])
+        assert call.args[3:] == (True, 10)
+    for call in backend.sample_piece.call_args_list[-2:]:
+        assert call.args[2] is anchor_model
+    assert torch.equal(anchored["samples"].tensors[0][:, :, :12], previous["samples"][0][:, :, -12:])
+    assert torch.equal(anchored["samples"].tensors[1][..., :65], previous["samples"][1][..., -65:])
+
+    # Later clips retain clip 1 as the appearance reference and cache dependency.
+    io.SmartH3MotionContextSaveLatent().save(previous, prefix, 2)
+    with mock.patch.object(module, "_ultimate_upscale", return_value=backend), mock.patch.object(
+        module, "apply_keystone", side_effect=lambda m, p, r, a, b: (m, p),
+    ) as keystone:
+        node.refine(
+            object(), [], {"samples": NT(source)}, object(), object(), object(),
+            1.0, {}, {"chunk_length": 204, "temporal_overlap": 17, "anchor_strength": 0.999},
+            "Chunked refine", 3, clip_mode="Keystone Attention",
+        )
+    assert torch.equal(keystone.call_args.args[2]["samples"][0], previous["samples"][0])
+    stamps = node.IS_CHANGED("Chunked refine", 3, clip_mode="Keystone Attention")
+    assert {pathlib.Path(stamp[0]).name for stamp in stamps} == {"clip_00001.safetensors", "clip_00002.safetensors"}
+
+    # Preserve the original 39/17 chain: hold 7 latent steps, regenerate 5.
+    def sample_released(piece, *args):
+        video, audio = piece["samples"].tensors
+        if "noise_mask" in piece:
+            mask, audio_mask = piece["noise_mask"].tensors
+            assert torch.count_nonzero(mask[:, :, :7]) == 0
+            assert torch.all(mask[:, :, 7:] == 1)
+            assert torch.count_nonzero(audio_mask[..., :65]) == 0
+            assert torch.equal(video[:, :, :7], previous["samples"][0][:, :, -12:-5])
+            assert torch.equal(video[:, :, 7:12], source[0][:, :, 7:12])
+        return NT((video + 1, audio + 1))
+
+    backend.sample_piece.side_effect = sample_released
+    with mock.patch.object(module, "_ultimate_upscale", return_value=backend), mock.patch.object(
+        module, "apply_keystone", side_effect=lambda m, p, r, a, b: (m, p),
+    ):
+        released, _, _ = node.refine(
+            object(), [], {"samples": NT(source), "smart_h3_overlap": (39, 17)},
+            object(), object(), object(), 1.0, {},
+            {"chunk_length": 204, "temporal_overlap": 17, "anchor_strength": 0.999},
+            "Chunked refine", 2, clip_mode="Keystone Attention",
+        )
+    assert released["smart_h3_overlap"] == (39, 17)
+    video, audio = released["samples"].tensors
+    assert torch.equal(video[:, :, :7], previous["samples"][0][:, :, -12:-5])
+    assert torch.equal(video[:, :, 7:12], source[0][:, :, 7:12] + 1)
+    assert torch.equal(audio[..., :65], previous["samples"][1][..., -65:])
+
+
+def test_project_upscale_saves_in_order_and_rejects_unsafe_projects():
+    module = importlib.import_module(pkg.__name__ + ".h3_project_upscale")
+    node = module.SmartH3ProjectUpscale()
+    save = io.SmartH3MotionContextSaveLatent().save
+    sources = [clip(), clip(), clip()]
+    sources[1]["smart_h3_overlap"] = (39, 17)
+    for index, latent in enumerate(sources, 1):
+        save(latent, "SmartProjects/Batch source/clip", index)
+    calls = []
+    settings = {"latent_upscale_param": {"width": 128, "height": 96}}
+
+    def refine(latent, project_name, clip_number, **settings):
+        calls.append(clip_number)
+        assert settings["clip_mode"] == "Keystone Attention"
+        assert latent["samples"].is_nested
+        assert "noise_mask" not in latent
+        assert tuple(latent.get("smart_h3_overlap", ())) == sources[clip_number - 1].get("smart_h3_overlap", ())
+        assert torch.equal(latent["samples"].tensors[0], sources[clip_number - 1]["samples"][0])
+        if clip_number > 1:
+            previous = module._slot_path(module._project_prefix(project_name), clip_number - 1)
+            assert previous.is_file()
+        return latent, "unused", clip_number
+
+    with mock.patch.object(module.comfy.utils, "ProgressBar", create=True), mock.patch.object(
+        module.memory, "throw_exception_if_processing_interrupted", create=True,
+    ), mock.patch.object(module.SmartH3UltimateUpscaleContinuation, "refine", side_effect=refine):
+        project, last = node.upscale("Batch source", "Batch refined", **settings)
+        assert project == "Batch refined" and last.endswith("clip_00003.safetensors")
+        assert calls == [1, 2, 3]
+        calls.clear()
+        folder = str(module._slot_path("SmartProjects/Batch source/clip", 1).parent)
+        node.upscale(folder, "Batch refined", **settings)
+        assert calls == []
+        node.upscale(folder, "Batch refined", resume=False, **settings)
+        assert calls == [1, 2, 3]
+        calls.clear()
+        middle = module._slot_path("SmartProjects/Batch refined/clip", 2)
+        middle.write_bytes(b"interrupted save")
+        node.upscale(folder, "Batch refined", **settings)
+        assert calls == [2, 3]
+        calls.clear()
+        # Old all-39-locked outputs must be invalidated on resume.
+        save({"samples": sources[1]["samples"]}, "SmartProjects/Batch refined/clip", 2)
+        node.upscale(folder, "Batch refined", **settings)
+        assert calls == [2, 3]
+        calls.clear()
+        with mock.patch.object(module.SmartH3UltimateUpscaleContinuation, "refine", side_effect=[
+            (sources[0], "unused", 1), RuntimeError("sampling failed"),
+        ]):
+            try:
+                node.upscale("Batch source", "Batch interrupted", **settings)
+                assert False, "Sampling failure must propagate"
+            except RuntimeError as error:
+                assert str(error) == "sampling failed"
+            assert module._slot_path("SmartProjects/Batch interrupted/clip", 1).is_file()
+            assert not module._slot_path("SmartProjects/Batch interrupted/clip", 2).exists()
+        node.upscale("Batch source", "Batch interrupted", **settings)
+        assert calls == [2, 3]
+    for source, destination in [("Batch source", "Batch source"), ("Batch interrupted", "Batch source")]:
+        if destination != source:
+            save(sources[0], "SmartProjects/Batch source/clip", 4)
+        try:
+            node.upscale(source, destination, **settings)
+            assert False, "Unsafe output must be rejected"
+        except ValueError:
+            pass
+    save(sources[0], "SmartProjects/Batch gap/clip", 2)
+    try:
+        module._source_clips("Batch gap")
+        assert False, "Missing clip 1 must be rejected"
+    except ValueError:
+        pass
+
+
+def test_upscale_benchmark_repeats_same_clip_and_anchors_without_saving_latents():
+    module = importlib.import_module(pkg.__name__ + ".h3_upscale_benchmark")
+    save = io.SmartH3MotionContextSaveLatent().save
+    source = clip()
+    source["smart_h3_overlap"] = (39, 17)
+    for index in (1, 2):
+        save(source, "SmartProjects/Benchmark source/clip", index)
+    anchor, = save(clip(), "SmartProjects/Benchmark anchors/clip", 1)
+    stamp = module._stamp(pathlib.Path(anchor))
+    noise = types.SimpleNamespace(seed=1234)
+    with mock.patch.object(module, "_synchronize"), mock.patch.object(
+        module.memory, "throw_exception_if_processing_interrupted", create=True,
+    ), mock.patch.object(module.memory, "unload_all_models", create=True), mock.patch.object(
+        module.memory, "soft_empty_cache", create=True,
+    ), mock.patch.object(module, "perf_counter", side_effect=[0, 10, 10, 30, 30, 52, 52, 64]), mock.patch.object(
+        module.SmartH3UltimateUpscaleContinuation, "refine", return_value=(source, "unused", 2),
+    ) as refine:
+        result = module.SmartH3UpscaleBenchmark().benchmark(
+            "Benchmark source", "Benchmark anchors", 2,
+            {"chunk_length": 204, "temporal_overlap": 17, "anchor_strength": .999},
+            noise=noise, latent_upscale_param={"width": 128, "height": 96},
+        )
+    calls = [call.kwargs for call in refine.call_args_list]
+    assert [call["temporal_split_param"]["chunk_length"] for call in calls] == [136, 204, 204, 136]
+    assert all(call["noise"] is noise and call["project_name"] == "Benchmark anchors" for call in calls)
+    assert all(call["clip_number"] == 2 and call["clip_mode"] == "Keystone Attention" for call in calls)
+    assert all(call["latent"]["smart_h3_overlap"] == [39, 17] for call in calls)
+    assert module._stamp(pathlib.Path(anchor)) == stamp
+    assert not pathlib.Path(anchor).with_name("clip_00002.safetensors").exists()
+    assert "Median 136: 11.000" in result["result"][0]
+    assert "Median 204: 21.000" in result["result"][0]
+    folder = pathlib.Path(anchor).parent.parent / "Benchmarks"
+    reports = list(folder.glob("chunk-benchmark-*.json"))
+    assert len(reports) == 1
+    assert module.json.loads(reports[0].read_text())["resume"] is False
+
+
+def test_chain_settings_controls_are_cacheable_and_have_no_attempt_tracking():
+    module = importlib.import_module(pkg.__name__ + ".h3_chain_settings")
+    node = module.SmartH3ChainSettings()
+    args = ("Simple controls", 1, "opening scene", 123, "regenerate")
+    first = node.resolve(*args)["result"]
+    assert first == node.resolve(*args)["result"]
+    assert first[:6] == (True, "Simple controls", 123, 1, 0, 1)
+    assert len(first) == 6 and not hasattr(node, "IS_CHANGED")
+    rerun = node.resolve("Simple controls", 1, "opening scene", 456, "rerun", action_revision=1)["result"]
+    assert rerun[0] is False and rerun[2] == 456
+    state = module.read_project("Simple controls")
+    assert state["last_seed"] == 456
+    assert state["previous_seed"] == 123
+    node.resolve("Simple controls", 1, "opening scene", 456, "rerun", action_revision=2)
+    assert module.read_project("Simple controls")["previous_seed"] == 123
+    assert "seed_mode" not in node.INPUT_TYPES()["required"]
+    assert "generation_revision" not in node.RETURN_NAMES
+    assert "attempts" not in state["clips"]["1"] and "status" not in state["clips"]["1"]
+    assert "chain_settings" not in pkg.SmartH3ProjectContinuation.INPUT_TYPES()["optional"]
+    assert pkg.SmartH3ProjectClip().load("absent scene", 9, context_length=0) == (None,)
+
+
+@mock.patch.object(stream, "_encode_stream", capture_stream)
+def test_mixed_cuts_continue_through_save_combine_and_project_upscale():
+    from safetensors import safe_open
+    settings_module = importlib.import_module(pkg.__name__ + ".h3_chain_settings")
+    upscale = importlib.import_module(pkg.__name__ + ".h3_project_upscale")
+    ultimate = importlib.import_module(pkg.__name__ + ".h3_ultimate_upscale")
+    name = "Mixed scenes"
+    sources = []
+    for index, mode, context, anchor in [(1, "regenerate", 0, 1), (2, "continue", 39, 1),
+                                         (3, "cut", 0, 3), (4, "continue", 39, 3)]:
+        result = settings_module.SmartH3ChainSettings().resolve(
+            name, index, f"scene {index}", index, mode, context, anchor)["result"]
+        target = clip(T=27, A=150)
+        prepared = pkg.SmartH3ProjectContinuation().prepare(
+            object(), target, name, index, context_length=context, clip_mode="Disabled",
+            anchor_clip=anchor, drop_last=17)
+        latent = prepared[1]
+        sources.append(latent)
+        saved, = io.SmartH3MotionContextSaveLatent().save(latent, prepared[3], prepared[4], f"prompt {index}")
+        with safe_open(saved, framework="pt", device="cpu") as file:
+            import json
+            assert json.loads(file.metadata()["smart_h3_overlap"]) == [context, 17 if context else 0]
+            assert json.loads(file.metadata()["smart_h3_anchor_clip"]) == anchor
+    pkg.SmartH3CombineLatentsToVideo().combine(_VideoVAE(), _AudioVAE(), name, context_frames=39)
+    assert len(capture_stream.last["frames"]) == 282
+    third = core._decode_h3_video_cpu(_VideoVAE(), sources[2]["samples"][0])
+    torch.testing.assert_close(capture_stream.last["frames"][141:150], third[:9])
+
+    backend = mock.Mock()
+    backend.compute_segments.return_value = ([(0, 0, 27, 90)], 90)
+    backend.audio_range.return_value = (0, 150)
+    backend.upscale_latent.side_effect = lambda video, params: (video.clone(), None, None)
+    masks = []
+
+    def sample(piece, *args):
+        masks.append("noise_mask" in piece)
+        video, audio = piece["samples"].tensors
+        return NT((video + 1, audio))
+
+    backend.sample_piece.side_effect = sample
+    backend.temporal_append.side_effect = lambda v, a, cv, ca, *args: (cv, ca)
+    with mock.patch.object(ultimate, "_ultimate_upscale", return_value=backend), mock.patch.object(
+        ultimate, "apply_keystone", side_effect=lambda m, p, r, *args: (m, p),
+    ) as anchor_patch, mock.patch.object(upscale.comfy.utils, "ProgressBar", create=True), mock.patch.object(
+        upscale.memory, "throw_exception_if_processing_interrupted", create=True,
+    ):
+        upscale.SmartH3ProjectUpscale().upscale(
+            name, "Mixed refined", model=object(), conditioning=[], noise=object(), sampler=object(),
+            sigmas=object(), cfg=1, latent_upscale_param={"width": 128, "height": 96},
+            temporal_split_param={"chunk_length": 136, "temporal_overlap": 17, "anchor_strength": .999})
+    assert masks == [False, True, False, True]
+    assert anchor_patch.call_count == 2
+    refined_third, = io.SmartH3MotionContextLoadLatent().load("SmartProjects/Mixed refined", 3)
+    torch.testing.assert_close(anchor_patch.call_args.args[2]["samples"][0], refined_third["samples"][0])
+    pkg.SmartH3CombineLatentsToVideo().combine(_VideoVAE(), _AudioVAE(), "Mixed refined", context_frames=39)
+    assert len(capture_stream.last["frames"]) == 282
 
 
 if __name__ == "__main__":

@@ -286,6 +286,7 @@ class PipelineTests(unittest.TestCase):
                 ref_image_4_role="Auto from prompt",
                 ref_video_role="Auto from prompt",
                 prompt="A red ball rolls.",
+                temperature=0.7,
                 video=torch.linspace(0, 1, 9).reshape(9, 1, 1, 1).expand(-1, 600, 800, 3),
                 max_frames=3,
                 verbatim_dialogue="",
@@ -305,8 +306,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(analysis, "PICTURES\nA factual red ball.")
         self.assertIn("A factual red ball.", calls[1]["user_prompt"])
         self.assertIsNone(calls[1].get("audio_waveform"))
-        self.assertFalse(calls[0]["do_sample"])
-        self.assertFalse(calls[1]["do_sample"])
+        self.assertTrue(calls[0]["do_sample"])
+        self.assertEqual(calls[0]["temperature"], 0.7)
+        self.assertTrue(calls[1]["do_sample"])
         self.assertFalse(calls[0]["enable_thinking"])
         self.assertFalse(calls[1]["enable_thinking"])
 

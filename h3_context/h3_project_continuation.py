@@ -98,11 +98,14 @@ class SmartH3ProjectContinuation:
 
     def prepare(self, model, latent, project_name, clip_number, context_length=39,
                 audio_feather_ticks=8, clip_mode="Full Anchor", strength=0.7, anchor_clip=1,
-                drop_last=0, keystone_balance=10.0, *, anchor_mode=None):
+                drop_last=0, keystone_balance=10.0, chain_settings=None, *, anchor_mode=None):
+        # Retain the retired keyword for older API payloads; it has no effect.
         prefix = _project_prefix(project_name)
         clip_mode = LEGACY_MODES.get(anchor_mode or clip_mode, clip_mode)
         slots = _input_slots(clip_number, clip_mode, strength, anchor_clip, context_length)
         if not slots:
+            if context_length == 0:
+                latent = dict(latent, smart_h3_overlap=(0, 0), smart_h3_anchor_clip=clip_number)
             return model, latent, 0, prefix, clip_number
 
         loader = SmartH3MotionContextLoadLatent()
@@ -124,6 +127,6 @@ class SmartH3ProjectContinuation:
                     model, reference, masked, strength, LATENT_ANCHOR_MODES[clip_mode])
             else:
                 model, masked = apply_keystone(model, masked, reference, clip_mode == "Keystone Attention", keystone_balance)
-        if drop_last:
-            masked["smart_h3_overlap"] = (trim, drop_last)
+        masked["smart_h3_overlap"] = (trim, drop_last)
+        masked["smart_h3_anchor_clip"] = anchor_clip
         return model, masked, trim, prefix, clip_number
