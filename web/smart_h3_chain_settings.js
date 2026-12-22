@@ -2,6 +2,45 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const projectLoads = new Map();
+const queuedActions = new Map();
+const earlyEvents = new Map();
+let submitting = 0;
+
+function graphNode(graph, id) {
+    let node;
+    for (const part of String(id).split(":")) {
+        node = graph?.getNodeById?.(Number(part)) ?? graph?._nodes?.find(item => String(item.id) === part);
+        graph = node?.subgraph;
+    }
+    return node;
+}
+
+function handleRunEvent(promptId, kind, detail) {
+    const actions = queuedActions.get(promptId);
+    if (!actions) {
+        if (submitting) {
+            const events = earlyEvents.get(promptId) ?? [];
+            events.push({ kind, detail });
+            earlyEvents.set(promptId, events);
+        }
+        return;
+    }
+    if (kind === "finished") {
+        queuedActions.delete(promptId);
+        return;
+    }
+    const text = detail.output?.prompt_text?.[0];
+    if (typeof text !== "string" || !text.trim()) return;
+    for (const { node, inputs, loraIds } of actions) {
+        if (!loraIds.has(String(detail.node)) ||
+            widget(node, "project_name")?.value !== inputs.project_name ||
+            widget(node, "clip_index")?.value !== inputs.clip_index ||
+            widget(node, "action_revision")?.value !== inputs.action_revision ||
+            widget(node, "mode")?.value !== inputs.mode) continue;
+        setValue(node, "mode", "rerun");
+        node.setDirtyCanvas?.(true, true);
+    }
+}
 
 function widget(node, name) {
     return node.widgets?.find(item => item.name === name);
@@ -75,7 +114,7 @@ function isGeneratedPrompt(item, key, output) {
     const enabled = llm.inputs.enabled;
     if (!Array.isArray(enabled)) return enabled === true;
     const chain = output[enabled[0]];
-    return chain?.class_type === "SmartH3ChainSettings" && chain.inputs.mode !== "rerun";
+    return chain?.class_type === "SmartH3ChainSettings" && chain.inputs.use_llm !== false && chain.inputs.mode !== "rerun";
 }
 
 function generationSignature(output) {
@@ -90,6 +129,48 @@ function generationSignature(output) {
 app.registerExtension({
     name: "SmartTools.H3ChainSettings",
     setup() {
+        for (const event of ["execution_success", "execution_error", "execution_interrupted"]) {
+            api.addEventListener(event, ({ detail }) => handleRunEvent(detail.prompt_id, "finished", detail));
+        }
+        api.addEventListener("executed", ({ detail }) => {
+            if (detail.output?.prompt_text) handleRunEvent(detail.prompt_id, "prompt", detail);
+        });
+        const queue = api.queuePrompt;
+        api.queuePrompt = async function (number, prompt, ...options) {
+            const output = prompt.output ?? {};
+            const actions = new Map();
+            const graph = app.rootGraph ?? app.graph;
+            for (const [loraId, item] of Object.entries(output)) {
+                const promptLink = item.inputs.prompt;
+                if (item.class_type !== "SmartLora" || !Array.isArray(promptLink) || promptLink[1] !== 0) continue;
+                const llm = output[promptLink[0]];
+                const link = llm?.inputs.enabled;
+                if (llm?.class_type !== "SmartH3LLM" || !Array.isArray(link) || link[1] !== 0) continue;
+                const source = output[link[0]];
+                if (source?.class_type !== "SmartH3ChainSettings" || source.inputs.mode === "rerun" || source.inputs.use_llm === false) continue;
+                const node = graphNode(graph, link[0]);
+                if (!node) continue;
+                const action = actions.get(link[0]) ?? { node, inputs: { ...source.inputs }, loraIds: new Set() };
+                action.loraIds.add(loraId);
+                actions.set(link[0], action);
+            }
+            submitting++;
+            try {
+                const result = await queue.call(this, number, prompt, ...options);
+                if (result.prompt_id && actions.size) {
+                    queuedActions.set(result.prompt_id, [...actions.values()]);
+                    if (earlyEvents.has(result.prompt_id)) {
+                        const events = earlyEvents.get(result.prompt_id);
+                        earlyEvents.delete(result.prompt_id);
+                        for (const event of events) handleRunEvent(result.prompt_id, event.kind, event.detail);
+                    }
+                }
+                return result;
+            } finally {
+                submitting--;
+                if (!submitting) earlyEvents.clear();
+            }
+        };
         const original = app.graphToPrompt;
         app.graphToPrompt = async function (...args) {
             await Promise.all(projectLoads.values());
@@ -152,7 +233,10 @@ app.registerExtension({
         nodeType.prototype.onNodeCreated = function () {
             created?.apply(this, arguments);
             this.properties ??= {};
-            widget(this, "mode").disabled = true;
+            widget(this, "use_llm").label = "Use LLM";
+            const mode = widget(this, "mode");
+            mode.type = "hidden";
+            mode.computeSize = () => [0, -4];
             const revision = widget(this, "action_revision");
             revision.type = "hidden";
             revision.computeSize = () => [0, -4];
@@ -183,7 +267,7 @@ app.registerExtension({
                     app.extensionManager.toast.add({ severity: "error", summary: "Smart Chain Settings", detail: error.message });
                 }
             }, { serialize: false });
-            for (const mode of ["regenerate", "rerun", "continue", "cut"]) {
+            for (const mode of ["regenerate", "continue", "cut"]) {
                 this.addWidget("button", mode[0].toUpperCase() + mode.slice(1), null, async () => {
                     try {
                         const pending = projectLoads.get(this);
@@ -194,9 +278,6 @@ app.registerExtension({
                     }
                 }, { serialize: false });
             }
-            this.addWidget("button", "Load saved clip settings", null, () => restoreClip(this).catch(error => {
-                app.extensionManager.toast.add({ severity: "error", summary: "Smart Chain Settings", detail: error.message });
-            }), { serialize: false });
             for (const [name, latest] of [["clip_index", false], ["project_name", true]]) {
                 const input = widget(this, name);
                 const callback = input.callback;
@@ -222,7 +303,10 @@ app.registerExtension({
             }
             const revision = widget(this, "action_revision");
             if (!Number.isSafeInteger(revision.value)) revision.value = 0;
+            const useLLM = widget(this, "use_llm");
+            if (typeof useLLM.value !== "boolean") useLLM.value = true;
             while (this.outputs?.length > 6) this.removeOutput(6);
+            this.setSize?.([this.size[0], this.computeSize()[1]]);
             return result;
         };
         const serialize = nodeType.prototype.onSerialize;

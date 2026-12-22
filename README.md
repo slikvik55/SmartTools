@@ -145,10 +145,19 @@ the Smart streaming node only.
   Its optional `context_length` input skips the previous reference when set to 0.
 - **Smart Chain Settings** puts project name, clip name/index, seed, context and
   appearance anchor in one control panel. **Regenerate** enables the LLM
-  at the same index. Edit its request to generate new prompt text. **Rerun** keeps the editable Smart LoRA prompt at the
-  same index. **Continue** advances once and keeps the scene anchor. **Cut**
+  at the same index. Edit its request to generate new prompt text.
+  **Continue** advances once and keeps the scene anchor. **Cut**
   advances once, outputs zero context, and establishes the new scene anchor.
-  Use an action button before queueing another version. An unchanged queue reuses
+  **Use LLM** is a persistent switch. Off uses the editable Smart LoRA prompt
+  for the first clip, Regenerate, Continue and Cut. On allows those actions to
+  request one generated prompt. The switch remains at your chosen setting.
+  The one-run LLM flag resets to false when Smart LoRA receives the prompt, preserving clip index,
+  context, anchor and seed. Adjust workflow parameters or the editable Smart LoRA
+  prompt and queue the same clip again directly. Regenerate, Continue and Cut
+  enable the LLM for the next run when Use LLM is on. Cancelling or failing during
+  video generation keeps the prompt ready for editing and the LLM flag false.
+  Failure or interruption before prompt delivery keeps the request enabled for
+  retry. An unchanged queue reuses
   cached results. The seed stays at its displayed value across actions and queues.
   **New Seed** puts a new number in the seed box and remembers the preceding one.
   **Previous Seed** restores that preceding seed, with project history available
@@ -160,7 +169,8 @@ the Smart streaming node only.
   the action_revision input when requesting another version.
   Names and current control values are saved in
   output/SmartProjects/<project_name>/chain_settings.json for convenient reload.
-  **Load saved clip settings** restores the selected clip's controls. Prompt saving
+  Changing the project or clip index restores its saved controls automatically.
+  The action buttons select the mode internally. Prompt saving
   continues through Save Latent's existing prompt_text input. Cut and anchor
   metadata are saved by Project Continuation independently of this panel.
   The settings bundle and attempt/completion tracking have been removed. Existing

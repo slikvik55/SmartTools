@@ -58,10 +58,11 @@ class SmartH3ChainSettings:
             "context_length": ("INT", {"default": 39, "min": 0, "max": 9999}),
             "anchor_clip": ("INT", {"default": 1, "min": 1, "max": 9999}),
             "action_revision": ("INT", {"default": 0, "min": 0, "max": MAX_SEED}),
-        }}
+        }, "optional": {"use_llm": ("BOOLEAN", {"default": True,
+            "tooltip": "Off uses the editable Smart LoRA prompt for every action. On allows one LLM prompt per requested action."})}}
 
     def resolve(self, project_name, clip_index, clip_name, seed, mode,
-                context_length=39, anchor_clip=1, action_revision=0, seed_mode=None):
+                context_length=39, anchor_clip=1, action_revision=0, seed_mode=None, use_llm=True):
         _project_prefix(project_name)
         if not 1 <= clip_index <= 9999 or mode not in ("regenerate", "rerun", "continue", "cut"):
             raise ValueError("Choose a valid clip index and chain action.")
@@ -77,7 +78,7 @@ class SmartH3ChainSettings:
             state = read_project(project_name)
             clip_name = clip_name.strip() or f"Clip {clip_index}"
             settings = dict(project_name=project_name, clip_index=clip_index, clip_name=clip_name,
-                            seed=seed, mode=mode, context_length=context, anchor_clip=anchor)
+                            seed=seed, mode=mode, context_length=context, anchor_clip=anchor, use_llm=use_llm)
             previous_seed = state.get("previous_seed")
             if "last_seed" in state and state["last_seed"] != seed:
                 previous_seed = state["last_seed"]
@@ -92,7 +93,7 @@ class SmartH3ChainSettings:
                 state["continuation_context_length"] = context_length
             _write_project(project_name, state)
         return {"ui": {"controls": [dict(settings, previous_seed=previous_seed)]}, "result": (
-            mode != "rerun", project_name, seed, clip_index, context, anchor,
+            use_llm and mode != "rerun", project_name, seed, clip_index, context, anchor,
         )}
 
 

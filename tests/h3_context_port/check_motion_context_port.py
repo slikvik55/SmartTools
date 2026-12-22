@@ -925,6 +925,13 @@ def test_chain_settings_controls_are_cacheable_and_have_no_attempt_tracking():
     assert module.read_project("Simple controls")["previous_seed"] == 123
     assert "seed_mode" not in node.INPUT_TYPES()["required"]
     assert "generation_revision" not in node.RETURN_NAMES
+    for mode in ("regenerate", "continue", "cut"):
+        manual = node.resolve("Manual controls", 2, "manual scene", 123, mode, use_llm=False)["result"]
+        assert manual[0] is False and manual[2:4] == (123, 2)
+        assert manual[4] == (0 if mode == "cut" else 39)
+        assert node.resolve("Automatic controls", 2, "scene", 123, mode, use_llm=True)["result"][0] is True
+    assert node.resolve("Manual first clip", 1, "opening", 123, "regenerate", use_llm=False)["result"][:5] == (
+        False, "Manual first clip", 123, 1, 0)
     assert "attempts" not in state["clips"]["1"] and "status" not in state["clips"]["1"]
     assert "chain_settings" not in pkg.SmartH3ProjectContinuation.INPUT_TYPES()["optional"]
     assert pkg.SmartH3ProjectClip().load("absent scene", 9, context_length=0) == (None,)
